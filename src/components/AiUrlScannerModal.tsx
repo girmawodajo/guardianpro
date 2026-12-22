@@ -58,30 +58,30 @@ export const AiUrlScannerModal: React.FC<AiUrlScannerModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
       <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl text-slate-100 animate-in fade-in zoom-in-95">
         {/* Header */}
-        <div className="p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <div className="p-2 bg-blue-500/20 text-blue-400 rounded-xl border border-blue-500/30">
+        <div className="relative px-10 py-4 bg-slate-950 border-b border-slate-800 flex flex-col items-center justify-center text-center gap-2">
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5">
+            <div className="p-2 bg-blue-500/20 text-blue-400 rounded-xl border border-blue-500/30 shrink-0">
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-base text-white">Gemini AI URL Safety Inspector</h3>
+              <h3 className="font-bold text-base text-white">Smart URL Safety Inspector</h3>
               <p className="text-xs text-slate-400">Evaluate any domain or URL for age appropriateness</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800">
+          <button onClick={onClose} className="absolute right-3 top-3 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800" aria-label="Close scanner modal">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Form Body */}
         <div className="p-5 space-y-4">
-          <form onSubmit={handleScan} className="flex gap-2">
+          <form onSubmit={handleScan} className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               placeholder="e.g. reddit.com, scratch.mit.edu, twitch.tv"
-              className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <button
               type="submit"

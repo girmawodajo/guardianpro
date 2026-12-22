@@ -1,6 +1,18 @@
 export type ViewMode = 'parent' | 'child';
 
-export type KidId = 'leo' | 'maya';
+export type KidId = string;
+
+export interface OfflineTrackingConfig {
+  bleMeshEnabled: boolean;
+  wifiBssidCache: boolean;
+  deadReckoningEnabled: boolean;
+  lowBatteryReserve: boolean;
+  silentHeartbeatMinutes: 1 | 5 | 15;
+  signalSource: 'Live GPS' | 'BLE Crowd Mesh' | 'Wi-Fi + Cell Triangulation' | 'Cached Dead Reckoning';
+  accuracyMeters: number;
+  lastSyncAt: string;
+  cachedBreadcrumbsCount: number;
+}
 
 export interface KidProfile {
   id: KidId;
@@ -8,22 +20,50 @@ export interface KidProfile {
   age: number;
   avatar: string;
   deviceModel: string;
+  contactType?: 'phone' | 'gmail';
+  contactValue?: string;
+  pairingKey?: string;
+  pairingStatus?: 'pending' | 'connected';
+  pairingKeyGeneratedAt?: string;
+  pairedAt?: string;
   batteryLevel: number;
   isOnline: boolean;
   isDeviceLocked: boolean;
   isInternetPaused: boolean;
   isStealthModeEnabled?: boolean;
-  stealthAppName?: 'System Settings' | 'Device Helper' | 'Battery Optimizer';
+  stealthAppName?:
+    | 'kidsGuardianPro Guard'
+    | 'Family Safety Service'
+    | 'Child Guardian Monitor'
+    | 'System Settings'
+    | 'Device Helper'
+    | 'Battery Optimizer';
+  offlineTracking?: OfflineTrackingConfig;
   currentLocation: {
     address: string;
     lat: number;
     lng: number;
     status: 'at_school' | 'at_home' | 'at_park' | 'in_transit';
     lastUpdated: string;
+    headingDeg?: number;
+    speedKmH?: number;
+    accuracyMeters?: number;
   };
   screenTime: {
     usedMinutes: number;
     dailyLimitMinutes: number;
+    weekdayLimitMinutes?: number;
+    weekendLimitMinutes?: number;
+    bonusMinutesToday?: number;
+    exemptEducationalFromTotal?: boolean;
+    windDownMinutesBeforeBed?: 0 | 10 | 15 | 30;
+    activePresetId?: string;
+    activeFocusMode?: {
+      label: string;
+      endsAtMs: number;
+      allowEducationalOnly: boolean;
+    } | null;
+    dailyHistoryMinutes?: number[];
     categories: {
       category: string;
       usedMinutes: number;
@@ -45,6 +85,8 @@ export interface DowntimeSchedule {
   days: string[];    // ["Mon", "Tue", "Wed", "Thu", "Fri"]
   isActive: boolean;
   type: 'bedtime' | 'school' | 'homework' | 'custom';
+  allowEducationalOnly?: boolean;
+  note?: string;
 }
 
 export interface ContentFilterSettings {
@@ -69,6 +111,7 @@ export interface AppPermission {
   status: 'allowed' | 'time_limited' | 'blocked';
   dailyLimitMinutes?: number;
   usedMinutesToday: number;
+  alwaysAllow?: boolean;
 }
 
 export interface ScreenTimeRequest {
@@ -103,6 +146,11 @@ export interface GeofenceZone {
   notifyOnArrival: boolean;
   notifyOnDeparture: boolean;
   assignedKidIds: KidId[];
+  hysteresisMeters?: number;
+  isActive?: boolean;
+  breachAlertSeverity?: 'info' | 'warning' | 'critical';
+  description?: string;
+  lastTransitionAt?: string;
 }
 
 export interface SafetyAlert {
@@ -114,7 +162,17 @@ export interface SafetyAlert {
   description: string;
   timestamp: string;
   read: boolean;
-  category: 'location' | 'screen_time' | 'content_filter' | 'sos' | 'system' | 'security';
+  category:
+    | 'location'
+    | 'screen_time'
+    | 'content_filter'
+    | 'sos'
+    | 'system'
+    | 'security'
+    | 'emergency'
+    | 'anti_theft'
+    | 'identity'
+    | 'crash';
   locationCoordinates?: { lat: number; lng: number };
 }
 
@@ -131,13 +189,18 @@ export interface RouteMovementRecord {
   kidId: KidId;
   timestamp: string;
   date: string;
+  recordedAtMs?: number;
   lat: number;
   lng: number;
   speedKmH: number;
+  headingDeg?: number;
   locationName: string;
   activity: 'walking' | 'driving' | 'stationary' | 'cycling';
   batteryLevel: number;
   accuracyMeters: number;
+  signalQuality?: 'RTK/GNSS High' | 'Standard GPS' | 'Wi-Fi/BLE Assist' | 'Coarse Cell';
+  isFilteredOutlier?: boolean;
+  stopDurationSeconds?: number;
 }
 
 export interface AiUrlAnalysisResult {
@@ -191,6 +254,7 @@ export interface SmsMessage {
 export interface SurroundAudioSession {
   id: string;
   kidId: KidId;
+  title?: string;
   timestamp: string;
   durationSeconds: number;
   noiseLevelDb: number;
@@ -199,6 +263,9 @@ export interface SurroundAudioSession {
   audioWaveform: number[];
   detectedKeywords?: string[];
   status: 'recording' | 'completed' | 'scheduled';
+  audioUrl?: string;
+  mimeType?: string;
+  sourceType?: 'microphone' | 'synthesized' | 'remote_companion';
 }
 
 export interface CameraSnapshot {
@@ -275,6 +342,42 @@ export interface SocialActivityItem {
   aiContextAdvice: string;
 }
 
+export interface SocialChatMessage {
+  id: string;
+  sender: 'child' | 'contact';
+  senderName: string;
+  text: string;
+  timestamp: string;
+  isFlagged?: boolean;
+  flagReason?: string;
+  wasDeleted?: boolean;
+  attachmentLabel?: string;
+}
+
+export interface SocialChatThread {
+  id: string;
+  kidId: KidId;
+  platform: SocialPlatform;
+  contactName: string;
+  contactHandle: string;
+  contactAvatar?: string;
+  relationship: 'school_friend' | 'family' | 'gaming_peer' | 'unknown_stranger';
+  trustStatus: 'trusted' | 'unverified' | 'blocked' | 'frozen';
+  riskLevel: 'safe' | 'caution' | 'high_risk';
+  lastActivityAt: string;
+  aiThreadSummary: string;
+  messages: SocialChatMessage[];
+}
+
+export interface SocialKeywordRule {
+  id: string;
+  kidId: KidId;
+  keyword: string;
+  action: 'alert' | 'auto_block';
+  category: 'privacy' | 'bullying' | 'grooming' | 'scam';
+  createdAt: string;
+}
+
 export type FileCategory = 'photos' | 'videos' | 'documents' | 'downloads' | 'audio' | 'executables';
 
 export interface ChildFileItem {
@@ -310,15 +413,201 @@ export interface DevicePermissions {
   deviceAdmin: PermissionStatus;
 }
 
+export type SubscriptionStatus = 'trial' | 'expired' | 'pending_approval' | 'premium';
+
+export type BillingPlanId = 'ad_supported' | 'monthly' | 'annual';
+
+export type PremiumAddOnId =
+  | 'extra_devices_5'
+  | 'sos_concierge'
+  | 'teen_drive_telemetry'
+  | 'medical_disaster_assist'
+  | 'roadside_crash_detect'
+  | 'identity_theft_shield'
+  | 'stolen_phone_guard';
+
+export type EmergencyDispatchType =
+  | 'panic'
+  | 'medical'
+  | 'disaster'
+  | 'roadside'
+  | 'crash'
+  | 'stolen_lock';
+
+export interface MedicalEmergencyProfile {
+  bloodType: string;
+  allergies: string;
+  medications: string;
+  conditions: string;
+  physicianContact: string;
+  insuranceProvider: string;
+}
+
+export interface StolenDeviceState {
+  isStolenMode: boolean;
+  sirenActive: boolean;
+  simSwapLock: boolean;
+  powerOffGuard: boolean;
+  intruderSelfieEnabled: boolean;
+  wipeRequested: boolean;
+  lockMessage: string;
+  callbackNumber: string;
+  lastIntruderAttemptAt?: string;
+}
+
+export interface CrashRoadsideConfig {
+  crashDetectionEnabled: boolean;
+  sensitivity: 'standard' | 'high';
+  autoDispatchSeconds: number;
+  lastImpactGForce?: number;
+  lastTestedAt?: string;
+  roadsidePlanCode: string;
+}
+
+export interface DisasterResponseState {
+  activeRegionAlert: string;
+  hazardLevel: 'clear' | 'advisory' | 'watch' | 'warning';
+  nearestShelterLabel: string;
+  offlineBeaconEnabled: boolean;
+  lastSafeCheckInAt?: string;
+  pendingSafeCheckPrompt: boolean;
+}
+
+export interface IdentityMonitorItem {
+  id: string;
+  label: string;
+  maskedValue: string;
+  type: 'email' | 'national_id' | 'card' | 'social';
+  status: 'protected' | 'breach_detected' | 'resolved';
+  breachSource?: string;
+  lastCheckedAt: string;
+}
+
+export interface EmergencyDispatchRecord {
+  id: string;
+  ticketCode: string;
+  kidId: KidId;
+  kidName: string;
+  type: EmergencyDispatchType;
+  subLabel: string;
+  status: 'dispatched' | 'en_route' | 'resolved';
+  etaMinutes?: number;
+  address: string;
+  lat: number;
+  lng: number;
+  timestamp: string;
+  notes: string;
+}
+
+export interface EmergencyProtectionState {
+  medicalByKid: Record<string, MedicalEmergencyProfile>;
+  stolenByKid: Record<string, StolenDeviceState>;
+  crashRoadside: CrashRoadsideConfig;
+  disaster: DisasterResponseState;
+  identityCreditFreeze: boolean;
+  identityItems: IdentityMonitorItem[];
+  lastIdentityScanAt: string;
+  dispatches: EmergencyDispatchRecord[];
+}
+
+export type PaymentMethodType =
+  | 'paypal'
+  | 'telebirr'
+  | 'cbe_birr'
+  | 'mpesa_ethiopia'
+  | 'chapa'
+  | 'bank_transfer'
+  | 'card'
+  | 'mobile_money';
+
+export interface PaymentApprovalRequest {
+  id: string;
+  userName: string;
+  userIdentifier: string;
+  planId: BillingPlanId;
+  planName: string;
+  addOnIds?: PremiumAddOnId[];
+  amountUsd: number;
+  paymentMethod: PaymentMethodType;
+  paymentReference: string;
+  cardLast4?: string;
+  submittedAt: string;
+  reviewedAt?: string;
+  status: 'pending' | 'approved' | 'declined';
+  adminNote?: string;
+}
+
+export interface CustomerPremiumGrant {
+  id: string;
+  customerName: string;
+  contactType: 'email' | 'phone';
+  contactValue: string;
+  normalizedContact: string;
+  planId: BillingPlanId;
+  planName: string;
+  addOnIds: PremiumAddOnId[];
+  durationDays: number; // 0 = Lifetime
+  grantedBy: string;
+  grantedAt: string;
+  expiresAt?: string;
+  status: 'active' | 'revoked';
+  note?: string;
+}
+
+export interface SubscriptionState {
+  status: SubscriptionStatus;
+  trialStartTimestamp: number;
+  planId?: BillingPlanId;
+  addOnIds?: PremiumAddOnId[];
+  adsEnabled?: boolean;
+  adPassExpiresAt?: number;
+  activeGrantId?: string;
+  grantedByAdmin?: boolean;
+  grantedContact?: string;
+  subscribedAt?: string;
+  approvedAt?: string;
+  pendingRequestId?: string;
+  declineReason?: string;
+  simulationOverride?: 'none' | 'trial' | 'trial_urgent' | 'expired' | 'pending_approval' | 'premium';
+  welcomeBannerDismissed?: boolean;
+}
+
+export interface AppSettings {
+  sosSoundAlerts: boolean;
+  geofenceNotifications: boolean;
+  screenTimeWarnings: boolean;
+  weeklyAiDigestEmail: boolean;
+  highAccuracyGpsIntervalSec: 15 | 30 | 60;
+  distanceUnit: 'km' | 'mi';
+  language: 'en' | 'am';
+  requireParentPin: boolean;
+  parentPin: string;
+  biometricQuickUnlock: boolean;
+}
+
+export type AccountModalTab = 'profile' | 'settings' | 'devices' | 'account';
+
+export type ComplianceSection =
+  | 'privacy'
+  | 'safety'
+  | 'data_safety'
+  | 'terms'
+  | 'deletion'
+  | 'checklist';
+
 export interface UserAccountProfile {
   name: string;
   authMethod: AuthMethod;
   identifier: string; // phone number or email address
   countryCode?: string;
+  emergencyContact?: string;
   deviceRole: DeviceRole;
   pairingCode?: string;
   isVerified: boolean;
   createdAt: string;
   permissionsGranted: DevicePermissions;
+  subscriptionStatus?: SubscriptionStatus;
+  privacyConsentAccepted?: boolean;
+  consentAcceptedAt?: string;
+  guardianAttested?: boolean;
 }
-

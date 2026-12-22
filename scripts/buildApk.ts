@@ -11,18 +11,70 @@ interface ZipFileItem {
   method: number; // 0 = stored (uncompressed), 8 = deflated
 }
 
-export function buildApk(isCompanion: boolean): Buffer {
+export interface BuildApkOptions {
+  includeWebAssets?: boolean;
+  appBaseUrl?: string;
+}
+
+function collectDistAssetFiles(distDir: string): { apkPath: string; data: Buffer; method: number }[] {
+  if (!fs.existsSync(distDir)) return [];
+
+  const collected: { apkPath: string; data: Buffer; method: number }[] = [];
+
+  const walk = (dir: string, relBase: string) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      const fullPath = path.join(dir, entry.name);
+
+      // Skip server bundles, sourcemaps, prebuilt downloads, and user uploads folder
+      if (
+        rel === 'downloads' ||
+        rel.startsWith('downloads/') ||
+        rel === 'assets/aistudio' ||
+        rel.startsWith('assets/aistudio/') ||
+        rel === 'server.cjs' ||
+        rel === 'server.cjs.map'
+      ) {
+        continue;
+      }
+
+      if (entry.isDirectory()) {
+        walk(fullPath, rel);
+      } else if (entry.isFile()) {
+        const data = fs.readFileSync(fullPath);
+        // Store assets uncompressed (method 0) & 4-byte aligned for direct mmap / WebView asset loading
+        collected.push({
+          apkPath: `assets/www/${rel}`,
+          data,
+          method: 0,
+        });
+      }
+    }
+  };
+
+  walk(distDir, '');
+  return collected;
+}
+
+export function buildApk(isCompanion: boolean, options: BuildApkOptions = {}): Buffer {
+  const {
+    includeWebAssets = true,
+    appBaseUrl = 'https://ais-pre-iklxjuhtycjg24giml5efn-607905411907.europe-west1.run.app',
+  } = options;
+
   const packageName = isCompanion
     ? 'com.guardianpath.child.companion'
     : 'com.guardianpath.parent.console';
   const classDescriptor = `L${packageName.replace(/\./g, '/')}/MainActivity;`;
+  const appUrl = isCompanion ? `${appBaseUrl}/?role=child` : `${appBaseUrl}/?role=parent`;
 
   // 1. AndroidManifest.xml (Binary AXML)
   const manifestFile = isCompanion ? 'companion_manifest.xml' : 'parent_manifest.xml';
   const axml = fs.readFileSync(path.join(process.cwd(), 'server', 'assets', manifestFile));
 
-  // 2. classes.dex (with <init>()V and onCreate(Bundle)V)
-  const dex = buildValidDex(classDescriptor);
+  // 2. classes.dex (ART-verified <init>()V and fullscreen WebView onCreate(Bundle)V)
+  const dex = buildValidDex(classDescriptor, appUrl);
 
   // 3. Icon (res/drawable/icon.png)
   const icon = fs.readFileSync(path.join(process.cwd(), 'server', 'assets', 'icon.png'));
@@ -39,6 +91,15 @@ export function buildApk(isCompanion: boolean): Buffer {
     { name: 'resources.arsc', data: arsc },
   ];
 
+  // Optional full compiled web & PWA app assets in assets/www/
+  const webAssets = includeWebAssets
+    ? collectDistAssetFiles(path.join(process.cwd(), 'dist'))
+    : [];
+
+  for (const asset of webAssets) {
+    rawEntries.push({ name: asset.apkPath, data: asset.data });
+  }
+
   // 5. v1 Signatures (MANIFEST.MF, KIDSGUAR.SF, KIDSGUAR.RSA)
   let manifestText = 'Manifest-Version: 1.0\r\nCreated-By: 1.0 (Android SignApk)\r\nBuilt-By: KidsGuardian Safety Hub\r\n\r\n';
   const sfSections: string[] = [];
@@ -54,12 +115,12 @@ export function buildApk(isCompanion: boolean): Buffer {
   const manifestBuf = Buffer.from(manifestText, 'utf8');
   const manifestHash = crypto.createHash('sha256').update(manifestBuf).digest('base64');
 
-  // Note: Include X-Android-APK-Signed: 2 in main section of .SF file
+  // Include X-Android-APK-Signed: 2 in main section of .SF file
   let sfText = `Signature-Version: 1.0\r\nCreated-By: 1.0 (Android SignApk)\r\nX-Android-APK-Signed: 2\r\nSHA-256-Digest-Manifest: ${manifestHash}\r\n\r\n`;
   sfText += sfSections.join('');
   const sfBuf = Buffer.from(sfText, 'utf8');
 
-  // CMS/PKCS#7 signature for KIDSGUAR.RSA
+  // CMS/PKCS#7 signature for KIDSGUAR.RSA (with explicit -md sha256)
   const keystore = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'server', 'keystore.json'), 'utf8'));
   const tmpSf = `/tmp/sf_${Date.now()}_${Math.random().toString(36).slice(2)}.tmp`;
   const tmpRsa = `/tmp/rsa_${Date.now()}_${Math.random().toString(36).slice(2)}.tmp`;
@@ -71,7 +132,9 @@ export function buildApk(isCompanion: boolean): Buffer {
     fs.writeFileSync(tmpSf, sfBuf);
     fs.writeFileSync(tmpKey, keystore.keyPem);
     fs.writeFileSync(tmpCert, keystore.certPem);
-    execSync(`openssl cms -sign -in "${tmpSf}" -out "${tmpRsa}" -outform DER -inkey "${tmpKey}" -signer "${tmpCert}" -binary -nosmimecap`);
+    execSync(
+      `openssl cms -sign -in "${tmpSf}" -out "${tmpRsa}" -outform DER -inkey "${tmpKey}" -signer "${tmpCert}" -md sha256 -binary -nosmimecap`
+    );
     rsaBuf = fs.readFileSync(tmpRsa);
     try {
       fs.unlinkSync(tmpSf);
@@ -85,12 +148,13 @@ export function buildApk(isCompanion: boolean): Buffer {
   }
 
   // Full entries list in APK
-  // Note: resources.arsc and res/drawable/icon.png MUST be stored uncompressed (method 0) and 4-byte aligned
+  // classes.dex, resources.arsc, PNGs, and stored assets are uncompressed (method 0) and 4-byte aligned
   const allEntries: ZipFileItem[] = [
     { name: 'AndroidManifest.xml', data: axml, method: 8 },
-    { name: 'classes.dex', data: dex, method: 8 },
+    { name: 'classes.dex', data: dex, method: 0 },
     { name: 'res/drawable/icon.png', data: icon, method: 0 },
     { name: 'resources.arsc', data: arsc, method: 0 },
+    ...webAssets.map((a) => ({ name: a.apkPath, data: a.data, method: a.method })),
     { name: 'META-INF/MANIFEST.MF', data: manifestBuf, method: 8 },
     { name: 'META-INF/KIDSGUAR.SF', data: sfBuf, method: 8 },
     { name: 'META-INF/KIDSGUAR.RSA', data: rsaBuf, method: 0 },
@@ -132,7 +196,7 @@ export function buildApk(isCompanion: boolean): Buffer {
     localHeader.writeUInt16LE(0, 6); // General purpose flags
     localHeader.writeUInt16LE(entry.method, 8); // Compression method
     localHeader.writeUInt16LE(0x5000, 10); // Mod time
-    localHeader.writeUInt16LE(0x5d40, 12); // Mod date (2026)
+    localHeader.writeUInt16LE(0x5d41, 12); // Mod date (Oct 1, 2026)
     localHeader.writeUInt32LE(crc, 14);
     localHeader.writeUInt32LE(compSize, 18);
     localHeader.writeUInt32LE(uncompSize, 22);
@@ -154,7 +218,7 @@ export function buildApk(isCompanion: boolean): Buffer {
     cdEntry.writeUInt16LE(0, 8); // Flags
     cdEntry.writeUInt16LE(entry.method, 10);
     cdEntry.writeUInt16LE(0x5000, 12);
-    cdEntry.writeUInt16LE(0x5d40, 14);
+    cdEntry.writeUInt16LE(0x5d41, 14);
     cdEntry.writeUInt32LE(crc, 16);
     cdEntry.writeUInt32LE(compSize, 20);
     cdEntry.writeUInt32LE(uncompSize, 24);
@@ -186,6 +250,9 @@ export function buildApk(isCompanion: boolean): Buffer {
   eocd.writeUInt16LE(0, 20); // Comment len
 
   // 7. Compute APK Signature Scheme v2 (APK Sig Block 42)
+  // AOSP ApkSignatureSchemeV2Verifier specification:
+  // - Each 1 MB leaf chunk is prefixed with 0xa5 + uint32LE(chunk.length)
+  // - The top-level digest of concatenated chunk digests is prefixed with 0x5a + uint32LE(chunkDigests.length)
   const CHUNK_SIZE = 1048576;
   const sections = [section1, section3, eocd];
   const chunkDigests: Buffer[] = [];
@@ -194,7 +261,7 @@ export function buildApk(isCompanion: boolean): Buffer {
     for (let i = 0; i < sec.length; i += CHUNK_SIZE) {
       const chunk = sec.subarray(i, Math.min(i + CHUNK_SIZE, sec.length));
       const prefix = Buffer.alloc(5);
-      prefix[0] = 0x5a;
+      prefix[0] = 0xa5;
       prefix.writeUInt32LE(chunk.length, 1);
       const h = crypto.createHash('sha256').update(Buffer.concat([prefix, chunk])).digest();
       chunkDigests.push(h);

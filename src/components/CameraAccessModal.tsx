@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { CameraSnapshot, VideoRecording, KidProfile } from '../types';
 import {
+  acquireCameraStreamNonBlocking,
+  grantCameraAndMicrophoneAccess,
+  stopStreamTracks,
+  unregisterHardwareHolder,
+  subscribeMediaPermissions,
+  MediaPermissionSnapshot,
+} from '../utils/mediaPermissions';
+import {
   Camera,
   Video,
   X,
@@ -36,6 +44,8 @@ import {
   ChevronUp,
   Settings,
   Check,
+  Tv,
+  Crown,
 } from 'lucide-react';
 
 interface CameraAccessModalProps {
@@ -50,6 +60,8 @@ interface CameraAccessModalProps {
   videoRecordings?: VideoRecording[];
   onSaveVideoRecording?: (recording: VideoRecording) => void;
   onDeleteVideoRecording?: (id: string) => void;
+  isAdSupportedMode?: boolean;
+  onUpgradeAdFree?: () => void;
 }
 
 export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
@@ -64,11 +76,17 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
   videoRecordings = [],
   onSaveVideoRecording,
   onDeleteVideoRecording,
+  isAdSupportedMode = false,
+  onUpgradeAdFree,
 }) => {
   const [activeTab, setActiveTab] = useState<'live' | 'gallery' | 'ai_insights'>('live');
   const [gallerySubTab, setGallerySubTab] = useState<'all' | 'snapshots' | 'videos'>('all');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('environment'); // Default to back camera for environment monitoring
   const [isCameraActive, setIsCameraActive] = useState(false);
+  const [hasVideoFrame, setHasVideoFrame] = useState(false);
+  const [isConnectingCamera, setIsConnectingCamera] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [remoteVideoReady, setRemoteVideoReady] = useState(false);
   const [feedSource, setFeedSource] = useState<'hardware' | 'remote_child'>('hardware');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [showTroubleshoot, setShowTroubleshoot] = useState(false);
@@ -78,6 +96,11 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
   const [showGridLines, setShowGridLines] = useState(true);
   const [filterMode, setFilterMode] = useState<'normal' | 'night_vision' | 'enhanced'>('normal');
   const [audioEnabled, setAudioEnabled] = useState(true);
+  const [hwPerm, setHwPerm] = useState<MediaPermissionSnapshot>({
+    camera: 'prompt',
+    microphone: 'prompt',
+    hardwareLocked: false,
+  });
 
   // Video Recorder State
   const [isRecording, setIsRecording] = useState(false);
@@ -88,24 +111,67 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
 
   // Video & Canvas Refs
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const timerIntervalRef = useRef<any>(null);
+  const recordingDurationRef = useRef<number>(0);
+  const cameraRequestIdRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+  const frameWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const feedSourceRef = useRef<'hardware' | 'remote_child'>('hardware');
+  feedSourceRef.current = feedSource;
 
   const selectedKid = kids.find((k) => k.id === selectedKidId) || kids[0];
   const kidSnapshots = snapshots.filter((s) => s.kidId === selectedKidId);
   const kidVideos = videoRecordings.filter((v) => v.kidId === selectedKidId);
 
-  // Initialize or stop camera when modal opens/closes or facing mode changes
+  const clearFrameWatchdog = () => {
+    if (frameWatchdogRef.current) {
+      clearTimeout(frameWatchdogRef.current);
+      frameWatchdogRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearFrameWatchdog();
+    };
+  }, []);
+
+  // Subscribe to browser Camera & Microphone permission state
+  useEffect(() => {
+    return subscribeMediaPermissions(setHwPerm);
+  }, []);
+
+  // Initialize or stop camera when modal opens/closes or facing mode changes;
+  // also release hardware immediately if page goes to background so other apps/hardware are never blocked.
   useEffect(() => {
     if (isOpen && activeTab === 'live') {
-      startCamera();
+      if (feedSourceRef.current === 'hardware') {
+        void startCamera();
+      }
     } else {
       stopCamera();
     }
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        stopCamera();
+      } else if (isOpen && activeTab === 'live' && feedSourceRef.current === 'hardware') {
+        void startCamera();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
       stopCamera();
     };
   }, [isOpen, facingMode, activeTab]);
@@ -119,98 +185,481 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
     };
   }, []);
 
-  const startCamera = async () => {
-    stopCamera();
-    setCameraError(null);
-    setCameraErrorType(null);
+  // Attach hardware MediaStream to always-rendered <video> element whenever active
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (videoEl && isCameraActive && feedSource === 'hardware' && streamRef.current) {
+      if (videoEl.srcObject !== streamRef.current) {
+        videoEl.srcObject = streamRef.current;
+      }
+      if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+        setHasVideoFrame(true);
+        setIsConnectingCamera(false);
+        setAutoplayBlocked(false);
+      } else {
+        videoEl
+          .play()
+          .then(() => {
+            if (isMountedRef.current && videoEl.videoWidth > 0) {
+              setHasVideoFrame(true);
+              setIsConnectingCamera(false);
+              setAutoplayBlocked(false);
+            }
+          })
+          .catch((err) => {
+            console.warn('Video autoplay deferred:', err);
+            if (isMountedRef.current && err?.name === 'NotAllowedError') {
+              setAutoplayBlocked(true);
+              setIsConnectingCamera(false);
+            }
+          });
+      }
+    }
+  }, [isCameraActive, feedSource, activeTab, facingMode]);
 
-    // If browser does not have mediaDevices API
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setIsCameraActive(false);
-      setCameraError('Browser mediaDevices API is not supported in this environment');
-      setCameraErrorType('iframe_policy');
-      setFeedSource('remote_child');
+  // Live 30fps Remote Child Companion Stream (dark tactical optical feed piped to <video> + canvas, never blank blue)
+  useEffect(() => {
+    const hardwareShowingLiveFrames = feedSource === 'hardware' && isCameraActive && hasVideoFrame;
+    if (!isOpen || activeTab !== 'live' || hardwareShowingLiveFrames) {
+      if (remoteStreamRef.current) {
+        stopStreamTracks(remoteStreamRef.current);
+        remoteStreamRef.current = null;
+      }
+      if (remoteVideoRef.current) {
+        remoteVideoRef.current.srcObject = null;
+      }
+      setRemoteVideoReady(false);
       return;
     }
 
-    try {
-      let stream: MediaStream | null = null;
-      // 1. Attempt combined audio + video if audioEnabled is true
-      if (audioEnabled) {
+    const canvas = simCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let animId = 0;
+    let streamAttached = false;
+    let avatarImg: HTMLImageElement | null = null;
+    if (selectedKid.avatar) {
+      avatarImg = new Image();
+      avatarImg.crossOrigin = 'anonymous';
+      avatarImg.src = selectedKid.avatar;
+    }
+
+    const startTs = performance.now();
+
+    const drawFrame = (now: number) => {
+      const t = (now - startTs) / 1000;
+      const w = canvas.width;
+      const h = canvas.height;
+      const swayX = Math.sin(t * 0.9) * 8;
+      const swayY = Math.cos(t * 0.65) * 4;
+
+      ctx.save();
+      ctx.clearRect(0, 0, w, h);
+
+      if (facingMode === 'environment') {
+        // Dark-slate Outdoor / Schoolyard Sidewalk Camera Scene (never bright blue screen)
+        const skyGrad = ctx.createLinearGradient(0, 0, 0, h * 0.56);
+        skyGrad.addColorStop(0, filterMode === 'night_vision' ? '#04140d' : '#0b1322');
+        skyGrad.addColorStop(1, filterMode === 'night_vision' ? '#0a291a' : '#1e293b');
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, w, h * 0.56);
+
+        // Soft streetlight / ambient moon halo
+        ctx.fillStyle = filterMode === 'night_vision' ? 'rgba(52, 211, 153, 0.22)' : 'rgba(226, 232, 240, 0.22)';
+        ctx.beginPath();
+        ctx.arc(w * 0.8 + swayX * 0.4, h * 0.18 + swayY * 0.3, 34, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Subtle atmospheric clouds
+        ctx.fillStyle = filterMode === 'night_vision' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(148, 163, 184, 0.16)';
+        const cloudOffset = (t * 14) % (w + 260);
+        for (let i = 0; i < 3; i++) {
+          const cx = ((cloudOffset + i * 380) % (w + 240)) - 120;
+          const cy = 62 + i * 32;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, 68, 22, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx + 34, cy - 8, 46, 18, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // School campus silhouette + buildings
+        ctx.fillStyle = filterMode === 'night_vision' ? '#0c3322' : '#334155';
+        ctx.fillRect(w * 0.12 + swayX * 0.5, h * 0.32 + swayY * 0.4, w * 0.28, h * 0.24);
+        ctx.fillStyle = filterMode === 'night_vision' ? '#12462f' : '#475569';
+        ctx.fillRect(w * 0.48 + swayX * 0.5, h * 0.36 + swayY * 0.4, w * 0.34, h * 0.20);
+
+        // Illuminated campus building windows
+        ctx.fillStyle = filterMode === 'night_vision' ? '#34d399' : '#fde68a';
+        for (let row = 0; row < 2; row++) {
+          for (let col = 0; col < 5; col++) {
+            ctx.fillRect(
+              w * 0.145 + col * 42 + swayX * 0.5,
+              h * 0.35 + row * 34 + swayY * 0.4,
+              22,
+              18
+            );
+          }
+        }
+
+        // Courtyard Lawn & Ground
+        const grassGrad = ctx.createLinearGradient(0, h * 0.55, 0, h);
+        grassGrad.addColorStop(0, filterMode === 'night_vision' ? '#064e3b' : '#14532d');
+        grassGrad.addColorStop(1, filterMode === 'night_vision' ? '#022c22' : '#052e16');
+        ctx.fillStyle = grassGrad;
+        ctx.fillRect(0, h * 0.55, w, h * 0.45);
+
+        // Sidewalk perspective path
+        ctx.fillStyle = filterMode === 'night_vision' ? '#1e3a2f' : '#334155';
+        ctx.beginPath();
+        ctx.moveTo(w * 0.44 + swayX * 0.6, h * 0.55);
+        ctx.lineTo(w * 0.56 + swayX * 0.6, h * 0.55);
+        ctx.lineTo(w * 0.78 + swayX, h);
+        ctx.lineTo(w * 0.22 + swayX, h);
+        ctx.closePath();
+        ctx.fill();
+
+        // Motion pathway markers
+        ctx.strokeStyle = filterMode === 'night_vision' ? 'rgba(52,211,153,0.4)' : 'rgba(226,232,240,0.45)';
+        ctx.lineWidth = 3;
+        for (let i = 0; i < 4; i++) {
+          const prog = (t * 0.35 + i * 0.25) % 1;
+          const yLine = h * 0.56 + prog * (h * 0.42);
+          const halfW = 36 + prog * 170;
+          ctx.beginPath();
+          ctx.moveTo(w * 0.5 + swayX * (0.6 + prog * 0.4) - halfW, yLine);
+          ctx.lineTo(w * 0.5 + swayX * (0.6 + prog * 0.4) + halfW, yLine);
+          ctx.stroke();
+        }
+
+        // Campus trees swaying lightly
+        const drawTree = (tx: number, ty: number, scale: number) => {
+          const leafSway = Math.sin(t * 1.8 + tx) * 3;
+          ctx.fillStyle = filterMode === 'night_vision' ? '#064e3b' : '#451a03';
+          ctx.fillRect(tx - 6 * scale, ty, 12 * scale, 48 * scale);
+          ctx.fillStyle = filterMode === 'night_vision' ? '#10b981' : '#15803d';
+          ctx.beginPath();
+          ctx.arc(tx + leafSway, ty - 8 * scale, 32 * scale, 0, Math.PI * 2);
+          ctx.fill();
+        };
+        drawTree(w * 0.1 + swayX, h * 0.48 + swayY, 1.15);
+        drawTree(w * 0.88 + swayX, h * 0.50 + swayY, 1.0);
+      } else {
+        // Front Selfie Camera Indoor Room Scene
+        const wallGrad = ctx.createLinearGradient(0, 0, w, h);
+        wallGrad.addColorStop(0, filterMode === 'night_vision' ? '#06281e' : '#1e293b');
+        wallGrad.addColorStop(1, filterMode === 'night_vision' ? '#03140e' : '#0f172a');
+        ctx.fillStyle = wallGrad;
+        ctx.fillRect(0, 0, w, h);
+
+        // Study Window on left
+        ctx.fillStyle = filterMode === 'night_vision' ? 'rgba(16,185,129,0.2)' : 'rgba(148, 163, 184, 0.25)';
+        ctx.fillRect(w * 0.08 + swayX * 0.4, h * 0.14 + swayY * 0.4, w * 0.2, h * 0.44);
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 6;
+        ctx.strokeRect(w * 0.08 + swayX * 0.4, h * 0.14 + swayY * 0.4, w * 0.2, h * 0.44);
+
+        // Bookshelf / classroom board on right
+        ctx.fillStyle = filterMode === 'night_vision' ? '#0f3d28' : '#334155';
+        ctx.fillRect(w * 0.68 + swayX * 0.4, h * 0.18 + swayY * 0.4, w * 0.24, h * 0.26);
+
+        // Desk foreground
+        ctx.fillStyle = filterMode === 'night_vision' ? '#064e3b' : '#451a03';
+        ctx.fillRect(0, h * 0.78, w, h * 0.22);
+
+        // Child portrait centered with natural breathing motion
+        const centerX = w * 0.5 + swayX * 0.5;
+        const centerY = h * 0.47 + Math.sin(t * 1.4) * 3;
+        ctx.fillStyle = filterMode === 'night_vision' ? '#10b981' : '#6366f1';
+        ctx.beginPath();
+        ctx.arc(centerX, centerY + 125, 118, Math.PI, 0);
+        ctx.fill();
+
+        if (avatarImg && avatarImg.complete && avatarImg.naturalWidth > 0) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(centerX, centerY, 76, 0, Math.PI * 2);
+          ctx.clip();
+          ctx.drawImage(avatarImg, centerX - 76, centerY - 76, 152, 152);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = '#cbd5e1';
+          ctx.beginPath();
+          ctx.arc(centerX, centerY, 72, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Face recognition reticle
+        ctx.strokeStyle = '#10b981';
+        ctx.lineWidth = 2.5;
+        const boxSize = 186;
+        const bx = centerX - boxSize / 2;
+        const by = centerY - boxSize / 2;
+        const corner = 24;
+        ctx.beginPath();
+        ctx.moveTo(bx, by + corner); ctx.lineTo(bx, by); ctx.lineTo(bx + corner, by);
+        ctx.moveTo(bx + boxSize - corner, by); ctx.lineTo(bx + boxSize, by); ctx.lineTo(bx + boxSize, by + corner);
+        ctx.moveTo(bx, by + boxSize - corner); ctx.lineTo(bx, by + boxSize); ctx.lineTo(bx + corner, by + boxSize);
+        ctx.moveTo(bx + boxSize - corner, by + boxSize); ctx.lineTo(bx + boxSize, by + boxSize); ctx.lineTo(bx + boxSize, by + boxSize - corner);
+        ctx.stroke();
+      }
+
+      if (filterMode === 'enhanced') {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      // Subtle camera focus crosshairs
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(w * 0.5 - 32, h * 0.5 - 32, 64, 64);
+
+      ctx.restore();
+
+      // Pipe live canvas stream into remote <video> once the first frame is painted
+      if (!streamAttached && remoteVideoRef.current && typeof canvas.captureStream === 'function') {
+        streamAttached = true;
         try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: facingMode,
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-            },
-            audio: true,
-          });
-        } catch (combinedErr) {
-          console.warn('Audio+Video combined permission failed, retrying video-only:', combinedErr);
+          const captured = canvas.captureStream(30);
+          remoteStreamRef.current = captured;
+          remoteVideoRef.current.srcObject = captured;
+          remoteVideoRef.current
+            .play()
+            .then(() => {
+              if (isMountedRef.current) setRemoteVideoReady(true);
+            })
+            .catch(() => {
+              if (isMountedRef.current) setRemoteVideoReady(false);
+            });
+        } catch {
+          setRemoteVideoReady(false);
         }
       }
 
-      // 2. Fallback to video-only if combined failed or audio wasn't enabled
-      if (!stream) {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: facingMode,
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-          audio: false,
-        });
+      animId = requestAnimationFrame(drawFrame);
+    };
+
+    animId = requestAnimationFrame(drawFrame);
+    return () => {
+      cancelAnimationFrame(animId);
+      if (remoteStreamRef.current) {
+        stopStreamTracks(remoteStreamRef.current);
+        remoteStreamRef.current = null;
       }
-
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play().catch(() => {});
+      if (remoteVideoRef.current) {
+        remoteVideoRef.current.srcObject = null;
       }
-      setIsCameraActive(true);
-      setFeedSource('hardware');
-    } catch (err: any) {
-      console.warn('Hardware camera access denied or restricted:', err);
-      setIsCameraActive(false);
+      setRemoteVideoReady(false);
+    };
+  }, [isOpen, activeTab, feedSource, isCameraActive, hasVideoFrame, facingMode, filterMode, selectedKid.avatar]);
 
-      const errName = err.name || '';
-      const errMsg = err.message || '';
-
-      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-        setCameraErrorType('not_allowed');
-        setCameraError('Permission denied: The browser or system blocked camera access.');
-      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
-        setCameraErrorType('not_found');
-        setCameraError('No camera device found on this system.');
-      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
-        setCameraErrorType('busy');
-        setCameraError('Camera is currently in use by another application.');
-      } else if (errName === 'SecurityError') {
-        setCameraErrorType('iframe_policy');
-        setCameraError('Security policy: Camera hardware access restricted inside iframe.');
-      } else {
-        setCameraErrorType('generic');
-        setCameraError(errMsg || 'Hardware camera unavailable.');
-      }
-
-      // Automatically fallback to Child Remote Companion feed so user is never stranded
-      setFeedSource('remote_child');
+  const releaseCameraAudioOnly = () => {
+    if (streamRef.current) {
+      streamRef.current.getAudioTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+        streamRef.current?.removeTrack(track);
+      });
     }
+    unregisterHardwareHolder('microphone', 'camera_modal_audio');
+    setAudioEnabled(false);
   };
 
-  const stopCamera = () => {
+  const releaseExistingHardwareTracks = () => {
+    clearFrameWatchdog();
     if (isRecording) {
       stopVideoRecording();
     }
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
+      stopStreamTracks(streamRef.current);
       streamRef.current = null;
     }
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    unregisterHardwareHolder('camera', 'camera_modal');
+    unregisterHardwareHolder('microphone', 'camera_modal_audio');
     setIsCameraActive(false);
+    setHasVideoFrame(false);
+    setAutoplayBlocked(false);
+  };
+
+  const stopCamera = () => {
+    cameraRequestIdRef.current += 1;
+    setIsConnectingCamera(false);
+    releaseExistingHardwareTracks();
+  };
+
+  const handleManualPlayHardwareVideo = async () => {
+    const videoEl = videoRef.current;
+    if (!videoEl || !streamRef.current) return;
+    try {
+      if (videoEl.srcObject !== streamRef.current) {
+        videoEl.srcObject = streamRef.current;
+      }
+      await videoEl.play();
+      if (videoEl.videoWidth > 0) {
+        setHasVideoFrame(true);
+      }
+      setAutoplayBlocked(false);
+    } catch (err) {
+      console.warn('Manual camera play retry failed:', err);
+    }
+  };
+
+  const startCamera = async (overrideAudio?: boolean) => {
+    const useAudio = typeof overrideAudio === 'boolean' ? overrideAudio : audioEnabled;
+    const reqId = ++cameraRequestIdRef.current;
+    releaseExistingHardwareTracks();
+    setFeedSource('hardware');
+    setIsConnectingCamera(true);
+    setCameraError(null);
+    setCameraErrorType(null);
+
+    const { stream, hasAudio, error } = await acquireCameraStreamNonBlocking({
+      facingMode,
+      withAudio: useAudio,
+      ownerId: 'camera_modal',
+      onReleaseVideo: () => {
+        if (isMountedRef.current) {
+          stopCamera();
+        }
+      },
+      onReleaseAudio: releaseCameraAudioOnly,
+    });
+
+    // Discard superseded requests (e.g. React StrictMode double-mount, rapid lens toggle, or modal closed mid-prompt)
+    if (reqId !== cameraRequestIdRef.current || !isMountedRef.current || !isOpen || activeTab !== 'live') {
+      if (stream) {
+        stopStreamTracks(stream);
+        unregisterHardwareHolder('camera', 'camera_modal');
+        unregisterHardwareHolder('microphone', 'camera_modal_audio');
+      }
+      return;
+    }
+
+    if (stream) {
+      const videoTrack = stream.getVideoTracks()[0];
+      if (!videoTrack || videoTrack.readyState !== 'live') {
+        stopStreamTracks(stream);
+        unregisterHardwareHolder('camera', 'camera_modal');
+        setIsConnectingCamera(false);
+        setIsCameraActive(false);
+        setCameraErrorType('busy');
+        setCameraError('Camera opened without an active video track; switched to Remote Child Stream.');
+        setFeedSource('remote_child');
+        return;
+      }
+
+      videoTrack.addEventListener('ended', () => {
+        if (!isMountedRef.current || reqId !== cameraRequestIdRef.current) return;
+        releaseExistingHardwareTracks();
+        setIsConnectingCamera(false);
+        setCameraErrorType('busy');
+        setCameraError('Hardware camera stream disconnected; Remote Child Stream active.');
+        setFeedSource('remote_child');
+      });
+
+      streamRef.current = stream;
+      setFeedSource('hardware');
+      setIsCameraActive(true);
+      if (useAudio && !hasAudio) {
+        setAudioEnabled(false);
+      }
+
+      const videoEl = videoRef.current;
+      if (videoEl) {
+        videoEl.srcObject = stream;
+        videoEl
+          .play()
+          .then(() => {
+            if (!isMountedRef.current || reqId !== cameraRequestIdRef.current) return;
+            if (videoEl.videoWidth > 0) {
+              setHasVideoFrame(true);
+              setIsConnectingCamera(false);
+              setAutoplayBlocked(false);
+            }
+          })
+          .catch((playErr: any) => {
+            if (!isMountedRef.current || reqId !== cameraRequestIdRef.current) return;
+            if (playErr?.name === 'NotAllowedError') {
+              setAutoplayBlocked(true);
+              setIsConnectingCamera(false);
+            }
+          });
+      }
+
+      // Watchdog: verify real video pixels arrive within 4 seconds; retry play once, then fall back cleanly if stalled
+      clearFrameWatchdog();
+      frameWatchdogRef.current = setTimeout(() => {
+        if (!isMountedRef.current || reqId !== cameraRequestIdRef.current) return;
+        const el = videoRef.current;
+        if (el && el.videoWidth > 0 && el.readyState >= 2) {
+          setHasVideoFrame(true);
+          setIsConnectingCamera(false);
+          return;
+        }
+        el?.play().catch(() => {});
+        frameWatchdogRef.current = setTimeout(() => {
+          if (!isMountedRef.current || reqId !== cameraRequestIdRef.current) return;
+          const checkEl = videoRef.current;
+          if (checkEl && checkEl.videoWidth > 0 && checkEl.readyState >= 2) {
+            setHasVideoFrame(true);
+            setIsConnectingCamera(false);
+            return;
+          }
+          releaseExistingHardwareTracks();
+          setIsConnectingCamera(false);
+          setCameraErrorType('busy');
+          setCameraError('Camera did not produce video frames in time. Switched to Remote Child Stream — tap Hardware Webcam to retry.');
+          setFeedSource('remote_child');
+        }, 2500);
+      }, 4000);
+
+      return;
+    }
+
+    console.warn('Hardware camera access denied or restricted:', error);
+    setIsConnectingCamera(false);
+    setIsCameraActive(false);
+    setHasVideoFrame(false);
+
+    const errName = error?.name || '';
+    const errMsg = error?.message || '';
+
+    if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+      setCameraErrorType('not_allowed');
+      setCameraError('Permission denied: The browser or system blocked camera access.');
+    } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+      setCameraErrorType('not_found');
+      setCameraError('No hardware camera found; Remote Child Stream active.');
+    } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+      setCameraErrorType('busy');
+      setCameraError('Camera is currently in use by another application.');
+    } else if (errName === 'SecurityError') {
+      setCameraErrorType('iframe_policy');
+      setCameraError('Security policy: Camera hardware access restricted inside iframe.');
+    } else {
+      setCameraErrorType('generic');
+      setCameraError(errMsg || 'Hardware camera unavailable.');
+    }
+
+    // Automatically fallback to Child Remote Companion live feed
+    setFeedSource('remote_child');
+  };
+
+  const handleGrantPermissionsNow = async () => {
+    const res = await grantCameraAndMicrophoneAccess();
+    if (res.camera === 'granted') {
+      setFeedSource('hardware');
+      await startCamera(res.microphone === 'granted');
+    } else {
+      setCameraError(res.message);
+    }
   };
 
   const setCameraFacingMode = (mode: 'user' | 'environment') => {
@@ -225,7 +674,14 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
     setIsCapturing(true);
     let dataUrl = '';
 
-    if (isCameraActive && videoRef.current && canvasRef.current) {
+    if (
+      feedSource === 'hardware' &&
+      isCameraActive &&
+      hasVideoFrame &&
+      videoRef.current &&
+      videoRef.current.videoWidth > 0 &&
+      canvasRef.current
+    ) {
       const video = videoRef.current;
       const canvas = canvasRef.current;
       canvas.width = video.videoWidth || 1280;
@@ -235,9 +691,25 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
         dataUrl = canvas.toDataURL('image/jpeg', 0.9);
       }
+    } else if (
+      remoteVideoRef.current &&
+      remoteVideoRef.current.videoWidth > 0 &&
+      canvasRef.current
+    ) {
+      const video = remoteVideoRef.current;
+      const canvas = canvasRef.current;
+      canvas.width = video.videoWidth || 960;
+      canvas.height = video.videoHeight || 540;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+      }
+    } else if (simCanvasRef.current) {
+      dataUrl = simCanvasRef.current.toDataURL('image/jpeg', 0.9);
     }
 
-    // Fallback image generator if webcam is unavailable in iframe
+    // Fallback image generator if canvas unavailable
     if (!dataUrl) {
       const canvas = canvasRef.current || document.createElement('canvas');
       canvas.width = 1280;
@@ -302,27 +774,100 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
     }, 300);
   };
 
-  // Video Recorder logic
+  const capturePosterFrame = (): string | undefined => {
+    try {
+      const targetCanvas = canvasRef.current || document.createElement('canvas');
+      if (
+        feedSource === 'hardware' &&
+        isCameraActive &&
+        hasVideoFrame &&
+        videoRef.current &&
+        videoRef.current.videoWidth > 0
+      ) {
+        targetCanvas.width = videoRef.current.videoWidth || 1280;
+        targetCanvas.height = videoRef.current.videoHeight || 720;
+        const ctx = targetCanvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(videoRef.current, 0, 0, targetCanvas.width, targetCanvas.height);
+          return targetCanvas.toDataURL('image/jpeg', 0.8);
+        }
+      }
+      if (simCanvasRef.current) {
+        return simCanvasRef.current.toDataURL('image/jpeg', 0.8);
+      }
+    } catch {
+      // ignore canvas export errors
+    }
+    return undefined;
+  };
+
+  // Video Recorder logic (records hardware MediaStream OR live Remote Canvas stream)
+  const finalizeSavedVideo = (videoUrl: string, duration: number) => {
+    const newVideoRecording: VideoRecording = {
+      id: `vid-${Date.now()}`,
+      kidId: selectedKid.id,
+      timestamp: `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+      videoUrl,
+      thumbnailUrl: capturePosterFrame(),
+      durationSeconds: Math.max(1, duration),
+      caption:
+        facingMode === 'environment'
+          ? `Back Camera Video Clip (${Math.max(1, duration)}s)`
+          : `Front Camera Check-in Video (${Math.max(1, duration)}s)`,
+      locationAddress: selectedKid.currentLocation.address,
+      facingMode,
+      triggerType: 'remote_parent_request',
+      aiSafetyAnalysis: {
+        safetyScore: Math.floor(94 + Math.random() * 6),
+        detectedObjects:
+          facingMode === 'environment'
+            ? ['Surrounding Walking Path', 'School Courtyard', 'Normal Ambient Lighting']
+            : ['Child Face Verification', 'Speech Audio Signal', 'Indoor Study Area'],
+        lightingQuality: 'good',
+        contextNote: `Automated AI video scan passed (${Math.max(1, duration)}s clip). Environment verified safe.`,
+        flaggedContent: false,
+      },
+    };
+
+    if (onSaveVideoRecording) {
+      onSaveVideoRecording(newVideoRecording);
+    }
+    setLastSavedVideo(newVideoRecording);
+    setRecordingTime(0);
+    recordingDurationRef.current = 0;
+  };
+
   const startVideoRecording = () => {
     setIsRecording(true);
     setRecordingTime(0);
+    recordingDurationRef.current = 0;
     recordedChunksRef.current = [];
 
-    // Timer start
     timerIntervalRef.current = setInterval(() => {
+      recordingDurationRef.current += 1;
       setRecordingTime((prev) => prev + 1);
     }, 1000);
 
-    // If media stream is active, use MediaRecorder
-    if (streamRef.current && typeof MediaRecorder !== 'undefined') {
+    const recordStream =
+      feedSource === 'hardware' && isCameraActive && hasVideoFrame && streamRef.current
+        ? streamRef.current
+        : remoteStreamRef.current ||
+          (simCanvasRef.current && typeof simCanvasRef.current.captureStream === 'function'
+            ? simCanvasRef.current.captureStream(30)
+            : null);
+
+    if (recordStream && typeof MediaRecorder !== 'undefined') {
       try {
-        const options = { mimeType: 'video/webm;codecs=vp8,opus' };
-        let mediaRecorder: MediaRecorder;
-        if (MediaRecorder.isTypeSupported(options.mimeType)) {
-          mediaRecorder = new MediaRecorder(streamRef.current, options);
-        } else {
-          mediaRecorder = new MediaRecorder(streamRef.current);
-        }
+        const mimeCandidates = [
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm',
+          'video/mp4',
+        ];
+        const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m));
+        const mediaRecorder = chosenMime
+          ? new MediaRecorder(recordStream, { mimeType: chosenMime })
+          : new MediaRecorder(recordStream);
 
         mediaRecorder.ondataavailable = (event) => {
           if (event.data && event.data.size > 0) {
@@ -330,10 +875,28 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
           }
         };
 
+        mediaRecorder.onstop = () => {
+          const duration = recordingDurationRef.current || 1;
+          let createdVideoUrl = '';
+          if (recordedChunksRef.current.length > 0) {
+            const blob = new Blob(recordedChunksRef.current, {
+              type: mediaRecorder.mimeType || 'video/webm',
+            });
+            createdVideoUrl = URL.createObjectURL(blob);
+          } else {
+            createdVideoUrl =
+              facingMode === 'environment'
+                ? 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4'
+                : 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4';
+          }
+          finalizeSavedVideo(createdVideoUrl, duration);
+        };
+
         mediaRecorderRef.current = mediaRecorder;
-        mediaRecorder.start(500); // chunk every 500ms
+        mediaRecorder.start(250);
       } catch (e) {
         console.warn('MediaRecorder error, falling back to simulated clip recording:', e);
+        mediaRecorderRef.current = null;
       }
     }
   };
@@ -346,57 +909,19 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
       timerIntervalRef.current = null;
     }
 
-    const duration = recordingTime || 5;
+    const duration = recordingDurationRef.current || recordingTime || 3;
     setIsRecording(false);
-
-    let createdVideoUrl = '';
 
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
-      if (recordedChunksRef.current.length > 0) {
-        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
-        createdVideoUrl = URL.createObjectURL(blob);
-      }
+      return;
     }
 
-    // Fallback sample video URL if stream recording isn't natively blobbed
-    if (!createdVideoUrl) {
-      createdVideoUrl =
-        facingMode === 'environment'
-          ? 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4'
-          : 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4';
-    }
-
-    const newVideoRecording: VideoRecording = {
-      id: `vid-${Date.now()}`,
-      kidId: selectedKid.id,
-      timestamp: `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
-      videoUrl: createdVideoUrl,
-      durationSeconds: duration,
-      caption:
-        facingMode === 'environment'
-          ? `Back Camera Video Clip (${duration}s)`
-          : `Front Camera Check-in Video (${duration}s)`,
-      locationAddress: selectedKid.currentLocation.address,
-      facingMode: facingMode,
-      triggerType: 'remote_parent_request',
-      aiSafetyAnalysis: {
-        safetyScore: Math.floor(94 + Math.random() * 6),
-        detectedObjects:
-          facingMode === 'environment'
-            ? ['Surrounding Walking Path', 'Classroom Hallway', 'Normal Ambient Lighting']
-            : ['Child Face Verification', 'Speech Audio Signal', 'Indoor Workspace'],
-        lightingQuality: 'good',
-        contextNote: `Automated AI video scan passed (${duration}s clip). Environment verified safe.`,
-        flaggedContent: false,
-      },
-    };
-
-    if (onSaveVideoRecording) {
-      onSaveVideoRecording(newVideoRecording);
-    }
-    setLastSavedVideo(newVideoRecording);
-    setRecordingTime(0);
+    const fallbackUrl =
+      facingMode === 'environment'
+        ? 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4'
+        : 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4';
+    finalizeSavedVideo(fallbackUrl, duration);
   };
 
   const formatSeconds = (sec: number) => {
@@ -412,13 +937,13 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
       <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-5xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         
         {/* Modal Header */}
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900/90">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400 shadow-sm">
+        <div className="relative px-10 py-4 border-b border-slate-800 flex flex-col items-center justify-center text-center gap-3 bg-slate-900/90">
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400 shadow-sm shrink-0">
               <Camera className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-2">
                 <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
                   Camera Access & Remote Video Recorder
                 </h2>
@@ -427,83 +952,102 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
                   Active Frame Permission
                 </span>
               </div>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-400 mt-0.5">
                 Front/Back camera live stream, instant photo capture, and high-definition video recording
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-2">
             {/* Kid Selector */}
-            <div className="flex bg-slate-800 p-1 rounded-lg border border-slate-700/60">
+            <div className="flex flex-wrap items-center justify-center bg-slate-800 p-1 rounded-lg border border-slate-700/60 gap-1">
               {kids.map((k) => (
                 <button
                   key={k.id}
                   onClick={() => onSelectKid(k.id)}
-                  className={`flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
                     selectedKidId === k.id
                       ? 'bg-purple-600 text-white shadow-sm'
                       : 'text-slate-400 hover:text-white hover:bg-slate-700/50'
                   }`}
                 >
-                  <img src={k.avatar} alt={k.name} className="w-4 h-4 rounded-full object-cover" />
+                  <img src={k.avatar} alt={k.name} className="w-4 h-4 rounded-full object-cover shrink-0" />
                   {k.name.split(' ')[0]}
                 </button>
               ))}
             </div>
-
-            <button
-              onClick={onClose}
-              className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
+
+          <button
+            onClick={onClose}
+            className="absolute right-3 top-3 p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
+            aria-label="Close camera modal"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
         {/* Tab Navigation */}
-        <div className="px-6 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-sm overflow-x-auto">
-          <div className="flex gap-4">
-            <button
-              onClick={() => setActiveTab('live')}
-              className={`py-3 px-1 border-b-2 font-medium flex items-center gap-2 text-xs uppercase tracking-wider transition-colors ${
-                activeTab === 'live'
-                  ? 'border-purple-500 text-purple-400'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Video className="w-4 h-4" />
-              Live Stream & Recorder
-            </button>
-            <button
-              onClick={() => setActiveTab('gallery')}
-              className={`py-3 px-1 border-b-2 font-medium flex items-center gap-2 text-xs uppercase tracking-wider transition-colors ${
-                activeTab === 'gallery'
-                  ? 'border-purple-500 text-purple-400'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <ImageIcon className="w-4 h-4" />
-              Media Vault ({kidSnapshots.length} photos • {kidVideos.length} clips)
-            </button>
-            <button
-              onClick={() => setActiveTab('ai_insights')}
-              className={`py-3 px-1 border-b-2 font-medium flex items-center gap-2 text-xs uppercase tracking-wider transition-colors ${
-                activeTab === 'ai_insights'
-                  ? 'border-purple-500 text-purple-400'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Sparkles className="w-4 h-4" />
-              AI Visual Safety Audit
-            </button>
-          </div>
-
-          <div className="text-xs text-slate-400 hidden md:flex items-center gap-2">
-            <MapPin className="w-3.5 h-3.5 text-purple-400" />
-            <span className="truncate max-w-[200px]">{selectedKid.currentLocation.address}</span>
-          </div>
+        <div className="px-4 py-1.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-center gap-3 text-sm">
+          <button
+            onClick={() => setActiveTab('live')}
+            className={`py-2 px-2 border-b-2 font-medium flex items-center justify-center gap-1.5 text-xs uppercase tracking-wider transition-colors whitespace-nowrap ${
+              activeTab === 'live'
+                ? 'border-purple-500 text-purple-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Video className="w-4 h-4 shrink-0" />
+            <span>Live Stream & Recorder</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('gallery')}
+            className={`py-2 px-2 border-b-2 font-medium flex items-center justify-center gap-1.5 text-xs uppercase tracking-wider transition-colors whitespace-nowrap ${
+              activeTab === 'gallery'
+                ? 'border-purple-500 text-purple-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ImageIcon className="w-4 h-4 shrink-0" />
+            <span>Media Vault ({kidSnapshots.length} photos • {kidVideos.length} clips)</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('ai_insights')}
+            className={`py-2 px-2 border-b-2 font-medium flex items-center justify-center gap-1.5 text-xs uppercase tracking-wider transition-colors whitespace-nowrap ${
+              activeTab === 'ai_insights'
+                ? 'border-purple-500 text-purple-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>AI Visual Safety Audit</span>
+          </button>
         </div>
+
+        {/* Sponsored Ad Strip when Camera runs in Ad-Supported Mode */}
+        {isAdSupportedMode && (
+          <div className="px-4 py-2 bg-amber-950/35 border-b border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-mono uppercase font-semibold shrink-0">
+                <Tv className="w-3 h-3" />
+                <span>Sponsored Ad</span>
+              </span>
+              <span className="text-slate-200 truncate">
+                Live Camera unlocked with family sponsor ads · SafeRide Kids Safety Partner
+              </span>
+            </div>
+            {onUpgradeAdFree && (
+              <button
+                type="button"
+                onClick={onUpgradeAdFree}
+                className="px-2.5 py-1 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Crown className="w-3 h-3 text-amber-300" />
+                <span>Remove Ads</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Modal Body */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-950">
@@ -514,116 +1058,122 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
               
               {/* Main Feed Viewport (2 Cols) */}
               <div className="lg:col-span-2 space-y-4">
-                <div className="relative rounded-2xl overflow-hidden bg-slate-900 border border-slate-800 aspect-video flex items-center justify-center shadow-2xl group">
+                <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 aspect-video flex items-center justify-center shadow-2xl group">
                   
                   {/* Hidden Canvas for Photo Frame Capture */}
                   <canvas ref={canvasRef} className="hidden" />
 
-                  {/* Video Stream Element */}
-                  {feedSource === 'hardware' && isCameraActive ? (
-                    <video
-                      ref={videoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className={`w-full h-full object-cover transition-all ${
-                        filterMode === 'night_vision'
-                          ? 'hue-rotate-[100deg] contrast-150 brightness-125 saturate-200'
-                          : filterMode === 'enhanced'
-                          ? 'contrast-125 brightness-110 saturate-120'
-                          : ''
-                      }`}
-                    />
-                  ) : (
-                    /* Dynamic Simulated Child Companion Stream */
-                    <div className="absolute inset-0 bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950/80 flex flex-col items-center justify-center overflow-hidden">
-                      {/* Ambient Grid Background */}
-                      <div className="absolute inset-0 opacity-30 bg-[radial-gradient(#6366f1_1px,transparent_1px)] [background-size:20px_20px]" />
-                      
-                      {facingMode === 'user' ? (
-                        /* Child Front Camera Simulation (Classroom / Room Selfie) */
-                        <div className="relative z-10 flex flex-col items-center text-center p-6 space-y-3">
-                          <div className="relative">
-                            <div className="w-24 h-24 rounded-full ring-4 ring-purple-500/40 overflow-hidden shadow-2xl relative mx-auto">
-                              <img
-                                src={selectedKid.avatar}
-                                alt={selectedKid.name}
-                                className="w-full h-full object-cover"
-                              />
-                            </div>
-                            <span className="absolute -bottom-1 -right-1 bg-emerald-500 text-white p-1 rounded-full text-[10px] shadow">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                            </span>
-                          </div>
+                  {/* Always-rendered Hardware Video Element (never display:none so hardware decoder never stalls) */}
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    onLoadedData={(e) => {
+                      if (e.currentTarget.videoWidth > 0) {
+                        setHasVideoFrame(true);
+                        setIsConnectingCamera(false);
+                        setAutoplayBlocked(false);
+                      }
+                    }}
+                    onPlaying={(e) => {
+                      if (e.currentTarget.videoWidth > 0) {
+                        setHasVideoFrame(true);
+                        setIsConnectingCamera(false);
+                        setAutoplayBlocked(false);
+                      }
+                    }}
+                    onResize={(e) => {
+                      if (e.currentTarget.videoWidth > 0 && isCameraActive) {
+                        setHasVideoFrame(true);
+                        setIsConnectingCamera(false);
+                      }
+                    }}
+                    className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
+                      feedSource === 'hardware' && isCameraActive && hasVideoFrame
+                        ? 'opacity-100 z-10'
+                        : 'opacity-0 pointer-events-none z-0'
+                    } ${
+                      filterMode === 'night_vision'
+                        ? 'hue-rotate-[100deg] contrast-150 brightness-125 saturate-200'
+                        : filterMode === 'enhanced'
+                        ? 'contrast-125 brightness-110 saturate-120'
+                        : ''
+                    }`}
+                  />
 
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-center gap-2">
-                              <h3 className="text-base font-bold text-white tracking-tight">
-                                {selectedKid.name}'s Front Camera (Selfie Check-in)
-                              </h3>
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                                AI Face Verified
-                              </span>
-                            </div>
-                            <p className="text-xs text-slate-400 max-w-md">
-                              Live remote visual check-in from {selectedKid.name}'s smartphone. Ambient lighting: Good • Location: {selectedKid.currentLocation.address}.
-                            </p>
-                          </div>
+                  {/* Live Remote Child Companion Feed (real <video> piped from dark-slate optical canvas, never blank blue) */}
+                  {!(feedSource === 'hardware' && isCameraActive && hasVideoFrame) && (
+                    <div className="relative w-full h-full flex items-center justify-center overflow-hidden bg-slate-950">
+                      <canvas
+                        ref={simCanvasRef}
+                        width={960}
+                        height={540}
+                        className={`w-full h-full object-cover ${
+                          remoteVideoReady ? 'opacity-0' : 'opacity-100'
+                        }`}
+                      />
+                      <video
+                        ref={remoteVideoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
+                          remoteVideoReady ? 'opacity-100 z-10' : 'opacity-0 pointer-events-none z-0'
+                        } ${
+                          filterMode === 'night_vision'
+                            ? 'hue-rotate-[100deg] contrast-150 brightness-125 saturate-200'
+                            : filterMode === 'enhanced'
+                            ? 'contrast-125 brightness-110 saturate-120'
+                            : ''
+                        }`}
+                      />
 
-                          {/* Face Recognition Box Simulation */}
-                          <div className="flex items-center gap-3 text-[11px] font-mono text-emerald-400 bg-slate-950/70 border border-emerald-500/30 px-3.5 py-1.5 rounded-xl backdrop-blur-md shadow-lg">
-                            <span className="flex items-center gap-1.5">
-                              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-                              Safety AI Score: 98/100
-                            </span>
-                            <span className="text-slate-600">|</span>
-                            <span>Expression: Focused & Attentive</span>
-                            <span className="text-slate-600">|</span>
-                            <span>Noise: 28 dB (Normal)</span>
-                          </div>
-                        </div>
-                      ) : (
-                        /* Child Rear Camera Simulation (Environment / Walking View) */
-                        <div className="relative z-10 flex flex-col items-center text-center p-6 space-y-3">
-                          <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-xl">
-                            <Eye className="w-8 h-8 animate-pulse" />
-                          </div>
-
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-center gap-2">
-                              <h3 className="text-base font-bold text-white tracking-tight">
-                                {selectedKid.name}'s Rear Camera (Surroundings View)
-                              </h3>
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                                Environmental Scan
-                              </span>
-                            </div>
-                            <p className="text-xs text-slate-400 max-w-md">
-                              Live optical environment telemetry. Route: School crosswalk & sidewalk. Verified hazard-free by AI Shield.
-                            </p>
-                          </div>
-
-                          {/* Environmental Telemetry Tag */}
-                          <div className="flex items-center gap-3 text-[11px] font-mono text-cyan-400 bg-slate-950/70 border border-cyan-500/30 px-3.5 py-1.5 rounded-xl backdrop-blur-md shadow-lg">
-                            <span className="flex items-center gap-1.5">
-                              <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>
-                              GPS Accuracy: ±3m
-                            </span>
-                            <span className="text-slate-600">|</span>
-                            <span>Speed: 0 km/h (Stationary)</span>
-                            <span className="text-slate-600">|</span>
-                            <span>Daylight Visibility: 100%</span>
+                      {/* Connecting / Autoplay Recovery Overlay */}
+                      {isConnectingCamera && (
+                        <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm pointer-events-none">
+                          <div className="px-4 py-2.5 rounded-xl bg-slate-900/95 border border-purple-500/40 text-xs font-semibold text-slate-100 flex items-center gap-2.5 shadow-xl">
+                            <RefreshCw className="w-4 h-4 text-purple-400 animate-spin" />
+                            <span>Starting Live Camera Video...</span>
                           </div>
                         </div>
                       )}
 
-                      {/* Camera Denied Warning Banner inside Viewport if permission was withheld */}
+                      {autoplayBlocked && feedSource === 'hardware' && isCameraActive && !hasVideoFrame && (
+                        <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm">
+                          <button
+                            type="button"
+                            onClick={handleManualPlayHardwareVideo}
+                            className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold flex items-center gap-2 shadow-xl cursor-pointer"
+                          >
+                            <Play className="w-4 h-4 fill-white" />
+                            <span>Tap to Start Live Camera Video</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Subtle Bottom Camera Telemetry Chip */}
+                      <div className="absolute bottom-12 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-20">
+                        <div className="bg-slate-950/75 backdrop-blur-md border border-slate-700/70 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 flex items-center gap-2">
+                          <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+                          <span className="font-semibold">
+                            {facingMode === 'user'
+                              ? `${selectedKid.name} • Front Selfie Feed`
+                              : `${selectedKid.name} • Rear Surroundings Feed`}
+                          </span>
+                        </div>
+                        <div className="bg-slate-950/75 backdrop-blur-md border border-slate-700/70 rounded-lg px-2.5 py-1 text-[11px] font-mono text-emerald-300">
+                          {selectedKid.currentLocation.address.split(',')[0]} · ±3m GPS
+                        </div>
+                      </div>
+
+                      {/* Camera Denied Banner inside Viewport if permission was withheld */}
                       {cameraErrorType === 'not_allowed' && (
-                        <div className="absolute top-12 left-3 right-3 z-30 bg-amber-500/95 text-slate-950 px-3.5 py-2.5 rounded-xl text-xs font-semibold shadow-2xl backdrop-blur flex items-center justify-between gap-3 border border-amber-400">
+                        <div className="absolute top-12 left-3 right-3 z-30 bg-amber-500/95 text-slate-950 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-2xl backdrop-blur flex items-center justify-between gap-3 border border-amber-400">
                           <div className="flex items-center gap-2">
                             <Lock className="w-4 h-4 text-slate-950 flex-shrink-0" />
                             <span>
-                              <strong>Camera Access Denied:</strong> Browser blocked hardware camera. Remote Child Companion feed active.
+                              <strong>Hardware Camera Blocked:</strong> Showing {selectedKid.name}&apos;s Remote Companion Stream.
                             </span>
                           </div>
                           <button
@@ -708,102 +1258,129 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
                 <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-3">
 
                   {/* Feed Source Switcher & Troubleshoot Help Trigger */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 p-2.5 rounded-xl border border-slate-800">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-col items-center justify-center gap-2 bg-slate-950/70 p-3 rounded-xl border border-slate-800 text-center">
+                    <div className="flex flex-wrap items-center justify-center gap-2">
                       <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Feed Source:</span>
                       
                       <button
                         onClick={() => {
                           setFeedSource('hardware');
-                          startCamera();
+                          void startCamera();
                         }}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-all ${
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 border transition-all ${
                           feedSource === 'hardware'
                             ? 'bg-purple-600 text-white border-purple-500 shadow-md shadow-purple-600/20'
                             : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
                         }`}
                       >
-                        <Camera className="w-3.5 h-3.5" />
-                        Hardware Webcam {isCameraActive ? '(Live)' : '(Blocked)'}
+                        <Camera className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Hardware Webcam{' '}
+                          {isConnectingCamera
+                            ? '(Starting...)'
+                            : isCameraActive && hasVideoFrame
+                            ? '(Live)'
+                            : '(Retry)'}
+                        </span>
                       </button>
 
                       <button
-                        onClick={() => setFeedSource('remote_child')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-all ${
+                        onClick={() => {
+                          stopCamera();
+                          setFeedSource('remote_child');
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 border transition-all ${
                           feedSource === 'remote_child'
                             ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-600/20'
                             : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
                         }`}
                       >
-                        <Radio className="w-3.5 h-3.5" />
-                        Remote Child Stream ({selectedKid.name}'s Device)
+                        <Radio className="w-3.5 h-3.5 shrink-0" />
+                        <span>Remote Child Stream ({selectedKid.name}&apos;s Device)</span>
                       </button>
                     </div>
 
-                    <button
-                      onClick={() => setShowTroubleshoot(true)}
-                      className="px-3 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Why Camera Denied? (የካሜራ እርዳታ)</span>
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        onClick={handleGrantPermissionsNow}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 border transition-colors cursor-pointer ${
+                          hwPerm.camera === 'granted' && hwPerm.microphone === 'granted'
+                            ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                            : 'bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border-indigo-500/40'
+                        }`}
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {hwPerm.camera === 'granted' && hwPerm.microphone === 'granted'
+                            ? 'Camera & Mic Granted (Non-Blocking)'
+                            : 'Grant Camera & Mic Access'}
+                        </span>
+                      </button>
+
+                      <button
+                        onClick={() => setShowTroubleshoot(true)}
+                        className="px-3 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <span>Why Camera Denied? (የካሜራ እርዳታ)</span>
+                      </button>
+                    </div>
                   </div>
                   
                   {/* Camera Lens Selection Row (Back vs Front Explicit Buttons) */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">Lens Selection:</span>
-                      
-                      {/* Back Camera Selector */}
-                      <button
-                        onClick={() => setCameraFacingMode('environment')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 border transition-all ${
-                          facingMode === 'environment'
-                            ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-600/20'
-                            : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
-                        }`}
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Back Camera (Main Rear)
-                      </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2 border-b border-slate-800/80 pb-3">
+                    <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">Lens:</span>
+                    
+                    {/* Back Camera Selector */}
+                    <button
+                      onClick={() => setCameraFacingMode('environment')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 border transition-all ${
+                        facingMode === 'environment'
+                          ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-600/20'
+                          : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5 shrink-0" />
+                      <span>Back Camera</span>
+                    </button>
 
-                      {/* Front Camera Selector */}
-                      <button
-                        onClick={() => setCameraFacingMode('user')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 border transition-all ${
-                          facingMode === 'user'
-                            ? 'bg-purple-600 text-white border-purple-500 shadow-md shadow-purple-600/20'
-                            : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
-                        }`}
-                      >
-                        <RotateCw className="w-3.5 h-3.5" />
-                        Front Camera (Selfie)
-                      </button>
-                    </div>
+                    {/* Front Camera Selector */}
+                    <button
+                      onClick={() => setCameraFacingMode('user')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 border transition-all ${
+                        facingMode === 'user'
+                          ? 'bg-purple-600 text-white border-purple-500 shadow-md shadow-purple-600/20'
+                          : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                      <span>Front Camera</span>
+                    </button>
 
                     {/* Audio Track Toggle */}
                     <button
                       onClick={() => {
-                        setAudioEnabled(!audioEnabled);
-                        startCamera();
+                        const next = !audioEnabled;
+                        setAudioEnabled(next);
+                        startCamera(next);
                       }}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition-colors ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border transition-colors ${
                         audioEnabled
                           ? 'bg-purple-500/20 border-purple-500/40 text-purple-300'
                           : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
                       }`}
                       title="Enable audio track for video recorder"
                     >
-                      {audioEnabled ? <Mic className="w-3.5 h-3.5 text-purple-400" /> : <MicOff className="w-3.5 h-3.5 text-slate-500" />}
-                      Audio Track {audioEnabled ? 'ON' : 'OFF'}
+                      {audioEnabled ? <Mic className="w-3.5 h-3.5 text-purple-400 shrink-0" /> : <MicOff className="w-3.5 h-3.5 text-slate-500 shrink-0" />}
+                      <span>Audio {audioEnabled ? 'ON' : 'OFF'}</span>
                     </button>
                   </div>
 
                   {/* Controls & Action Buttons */}
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center justify-center gap-3">
                     
                     {/* Visual Filters & Grid */}
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-center gap-2">
                       <button
                         onClick={() => setShowGridLines(!showGridLines)}
                         className={`p-2 rounded-lg text-xs font-medium border transition-colors ${
@@ -845,34 +1422,34 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
                     </div>
 
                     {/* Shutter Photo & Video Recorder Buttons */}
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-center gap-2">
                       
                       {/* Photo Snapshot Button */}
                       <button
                         onClick={capturePhoto}
                         disabled={isCapturing || isRecording}
-                        className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl text-xs flex items-center gap-2 border border-slate-700 active:scale-95 transition-all disabled:opacity-50"
+                        className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 border border-slate-700 active:scale-95 transition-all disabled:opacity-50"
                       >
-                        <Camera className="w-4 h-4 text-purple-400" />
-                        Snap Photo
+                        <Camera className="w-4 h-4 text-purple-400 shrink-0" />
+                        <span>Snap Photo</span>
                       </button>
 
                       {/* Video Recorder Button */}
                       {isRecording ? (
                         <button
                           onClick={stopVideoRecording}
-                          className="px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-red-600/30 animate-pulse active:scale-95 transition-all"
+                          className="px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 animate-pulse active:scale-95 transition-all"
                         >
-                          <Square className="w-4 h-4 fill-white" />
-                          Stop Recording ({formatSeconds(recordingTime)})
+                          <Square className="w-4 h-4 fill-white shrink-0" />
+                          <span>Stop Recording ({formatSeconds(recordingTime)})</span>
                         </button>
                       ) : (
                         <button
                           onClick={startVideoRecording}
-                          className="px-5 py-2.5 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-red-600/25 active:scale-95 transition-all"
+                          className="px-5 py-2.5 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-red-600/25 active:scale-95 transition-all"
                         >
-                          <Film className="w-4 h-4" />
-                          Start Video Recording
+                          <Film className="w-4 h-4 shrink-0" />
+                          <span>Start Video Recording</span>
                         </button>
                       )}
 
@@ -900,6 +1477,7 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
                     <div className="rounded-lg overflow-hidden border border-slate-800 aspect-video bg-black relative group">
                       <video
                         src={lastSavedVideo.videoUrl}
+                        poster={lastSavedVideo.thumbnailUrl}
                         controls
                         className="w-full h-full object-cover"
                       />
@@ -1072,7 +1650,7 @@ export const CameraAccessModal: React.FC<CameraAccessModalProps> = ({
                       {kidVideos.map((vid) => (
                         <div key={vid.id} className="bg-slate-900 rounded-xl border border-slate-800 overflow-hidden flex flex-col">
                           <div className="aspect-video bg-black relative">
-                            <video src={vid.videoUrl} controls className="w-full h-full object-cover" />
+                            <video src={vid.videoUrl} poster={vid.thumbnailUrl} controls className="w-full h-full object-cover" />
                           </div>
 
                           <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">

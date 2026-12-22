@@ -168,48 +168,50 @@ export const FileAccessPanel: React.FC<FileAccessPanelProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header & Storage Capacity */}
-      <div className="bg-slate-900 border border-slate-800 p-6 rounded-2xl shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
-          <div>
-            <div className="flex items-center space-x-2">
-              <FolderOpen className="w-6 h-6 text-amber-400" />
-              <h2 className="text-xl font-black text-white tracking-wide">
-                Child Device Remote File Access & Malware Vault
-              </h2>
+      <div className="bg-slate-900/75 border border-slate-800/80 p-5 sm:p-6 rounded-2xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/25 text-amber-300 flex items-center justify-center shrink-0">
+              <FolderOpen className="w-5 h-5" />
             </div>
-            <p className="text-xs text-slate-400 mt-1">
-              Remote inspection, APK sideload detection, and automated file quarantine for {selectedKid.name}.
-            </p>
+            <div>
+              <h2 className="font-display text-lg font-bold text-white tracking-tight">
+                Child Device Remote File Access &amp; Malware Vault
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Remote inspection, APK sideload detection, and automated file quarantine for {selectedKid.name}
+              </p>
+            </div>
           </div>
 
           <button
             onClick={() => setShowAddModal(true)}
-            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center space-x-2 shadow-lg shadow-blue-600/30 transition-all"
+            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center justify-center gap-2 transition-all whitespace-nowrap shrink-0"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-3.5 h-3.5 shrink-0" />
             <span>Simulate Device File Sync</span>
           </button>
         </div>
 
         {/* Storage & Security Overview Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-slate-800/60 p-4 rounded-xl border border-slate-700/60">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800/80">
+            <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
               <span>Files Monitored</span>
               <HardDrive className="w-4 h-4 text-amber-400" />
             </div>
-            <div className="text-xl font-bold text-white font-mono">{kidFiles.length} Files</div>
-            <p className="text-[11px] text-slate-400 mt-1">Total Size: {totalStorageMb.toFixed(1)} MB</p>
+            <div className="text-xl font-bold text-white font-mono tabular-nums">{kidFiles.length} Files</div>
+            <p className="text-[11px] text-slate-400 mt-1 tabular-nums">Total Size: {totalStorageMb.toFixed(1)} MB</p>
           </div>
 
-          <div className="bg-slate-800/60 p-4 rounded-xl border border-slate-700/60">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+          <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800/80">
+            <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
               <span>Flagged Security Risks</span>
               <ShieldAlert className="w-4 h-4 text-red-400" />
             </div>
-            <div className="text-xl font-bold text-white font-mono flex items-center space-x-2">
+            <div className="text-xl font-bold text-white font-mono tabular-nums">
               <span className={flaggedFiles.length > 0 ? 'text-red-400' : 'text-emerald-400'}>
                 {flaggedFiles.length} Hazards
               </span>
@@ -219,36 +221,36 @@ export const FileAccessPanel: React.FC<FileAccessPanelProps> = ({
             </p>
           </div>
 
-          <div className="bg-slate-800/60 p-4 rounded-xl border border-slate-700/60">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+          <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800/80">
+            <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
               <span>Quarantined Vault</span>
               <Archive className="w-4 h-4 text-purple-400" />
             </div>
-            <div className="text-xl font-bold text-purple-300 font-mono">{quarantinedFiles.length} Locked</div>
+            <div className="text-xl font-bold text-purple-300 font-mono tabular-nums">{quarantinedFiles.length} Locked</div>
             <p className="text-[11px] text-slate-400 mt-1">Isolated from execution</p>
           </div>
 
-          <div className="bg-slate-800/60 p-4 rounded-xl border border-slate-700/60">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+          <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800/80">
+            <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
               <span>AI File Shield</span>
               <Sparkles className="w-4 h-4 text-blue-400" />
             </div>
             <div className="text-xl font-bold text-emerald-400 font-mono">Real-Time</div>
-            <p className="text-[11px] text-emerald-300 mt-1">APK Sideload & Content Inspection</p>
+            <p className="text-[11px] text-emerald-300 mt-1">APK Sideload &amp; Content Inspection</p>
           </div>
         </div>
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 space-y-3">
+      <div className="bg-slate-900/75 p-4 rounded-2xl border border-slate-800/80 space-y-3">
         {/* Category Tabs */}
-        <div className="flex items-center space-x-2 overflow-x-auto pb-1">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           <button
             onClick={() => setActiveCategory('all')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
               activeCategory === 'all'
-                ? 'bg-blue-600/20 text-blue-400 border border-blue-500/40 shadow-sm'
-                : 'bg-slate-800/60 text-slate-400 hover:text-slate-200'
+                ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/40'
+                : 'bg-slate-950/60 text-slate-400 hover:text-slate-200 border border-slate-800/80'
             }`}
           >
             All Categories ({kidFiles.length})
@@ -260,63 +262,63 @@ export const FileAccessPanel: React.FC<FileAccessPanelProps> = ({
               <button
                 key={cat}
                 onClick={() => setActiveCategory(cat)}
-                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
                   activeCategory === cat
-                    ? 'bg-blue-600/20 text-blue-400 border border-blue-500/40 shadow-sm'
-                    : 'bg-slate-800/60 text-slate-400 hover:text-slate-200'
+                    ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/40'
+                    : 'bg-slate-950/60 text-slate-400 hover:text-slate-200 border border-slate-800/80'
                 }`}
               >
                 <meta.icon className="w-3.5 h-3.5" />
                 <span>{meta.name}</span>
-                <span className="opacity-60">({count})</span>
+                <span className="opacity-60 font-mono tabular-nums">({count})</span>
               </button>
             );
           })}
         </div>
 
         {/* Search & Risk Filters */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
-          <div className="flex items-center space-x-2 flex-1 min-w-[220px]">
-            <Search className="w-4 h-4 text-slate-400" />
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-800/80">
+          <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+            <Search className="w-4 h-4 text-slate-400 shrink-0" />
             <input
               type="text"
               placeholder="Search file names, paths, or text snippets..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 text-xs text-white rounded-xl px-3 py-2 focus:outline-none focus:border-blue-500"
+              className="w-full bg-slate-950/70 border border-slate-800 text-xs text-white rounded-xl px-3 py-2 focus:outline-none focus:border-indigo-500"
             />
           </div>
 
-          <div className="flex items-center space-x-2 text-xs">
-            <span className="text-slate-400 font-medium">Risk Filter:</span>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-slate-400 font-medium mr-1">Risk Filter:</span>
             <button
               onClick={() => setRiskFilter('all')}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition-all ${
-                riskFilter === 'all' ? 'bg-slate-700 text-white' : 'bg-slate-800/60 text-slate-400'
+              className={`px-3 py-1.5 rounded-lg font-semibold transition-all whitespace-nowrap shrink-0 ${
+                riskFilter === 'all' ? 'bg-slate-700 text-white' : 'bg-slate-950/60 text-slate-400 border border-slate-800/80'
               }`}
             >
               All
             </button>
             <button
               onClick={() => setRiskFilter('flagged')}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition-all ${
-                riskFilter === 'flagged' ? 'bg-red-600/30 text-red-300 border border-red-500/50' : 'bg-slate-800/60 text-slate-400'
+              className={`px-3 py-1.5 rounded-lg font-semibold transition-all whitespace-nowrap shrink-0 ${
+                riskFilter === 'flagged' ? 'bg-red-500/20 text-red-300 border border-red-500/40' : 'bg-slate-950/60 text-slate-400 border border-slate-800/80'
               }`}
             >
               Flagged
             </button>
             <button
               onClick={() => setRiskFilter('malicious')}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition-all ${
-                riskFilter === 'malicious' ? 'bg-red-600/30 text-red-300 border border-red-500/50' : 'bg-slate-800/60 text-slate-400'
+              className={`px-3 py-1.5 rounded-lg font-semibold transition-all whitespace-nowrap shrink-0 ${
+                riskFilter === 'malicious' ? 'bg-red-500/20 text-red-300 border border-red-500/40' : 'bg-slate-950/60 text-slate-400 border border-slate-800/80'
               }`}
             >
               Malicious (APKs)
             </button>
             <button
               onClick={() => setRiskFilter('suspicious')}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition-all ${
-                riskFilter === 'suspicious' ? 'bg-amber-600/30 text-amber-300 border border-amber-500/50' : 'bg-slate-800/60 text-slate-400'
+              className={`px-3 py-1.5 rounded-lg font-semibold transition-all whitespace-nowrap shrink-0 ${
+                riskFilter === 'suspicious' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-slate-950/60 text-slate-400 border border-slate-800/80'
               }`}
             >
               Suspicious
@@ -327,10 +329,10 @@ export const FileAccessPanel: React.FC<FileAccessPanelProps> = ({
 
       {/* File Items Grid / List */}
       {filteredFiles.length === 0 ? (
-        <div className="bg-slate-900 border border-slate-800 p-8 rounded-2xl text-center text-slate-400">
+        <div className="bg-slate-900/75 border border-slate-800/80 p-8 rounded-2xl text-center text-slate-400">
           <FileCheck className="w-10 h-10 text-emerald-400 mx-auto mb-2 opacity-80" />
           <p className="font-semibold text-sm">No files found matching your search or filter.</p>
-          <p className="text-xs opacity-75 mt-1">Child's filesystem storage is clean and within boundaries.</p>
+          <p className="text-xs opacity-75 mt-1">Child&apos;s filesystem storage is clean and within boundaries.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -341,52 +343,52 @@ export const FileAccessPanel: React.FC<FileAccessPanelProps> = ({
             return (
               <div
                 key={file.id}
-                className={`bg-slate-900 border rounded-2xl p-5 shadow-xl space-y-4 transition-all relative overflow-hidden ${
+                className={`bg-slate-900/75 border rounded-2xl p-5 space-y-4 transition-all relative overflow-hidden ${
                   file.isFlagged && !isQuarantined
-                    ? 'border-red-500/50 bg-red-950/10'
+                    ? 'border-red-500/40 bg-red-950/15'
                     : isQuarantined
-                    ? 'border-purple-500/50 bg-purple-950/10'
-                    : 'border-slate-800 hover:border-slate-700'
+                    ? 'border-purple-500/40 bg-purple-950/15'
+                    : 'border-slate-800/80 hover:border-slate-700'
                 }`}
               >
                 {/* File Header */}
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start space-x-3">
-                    <div className={`p-3 rounded-2xl border ${catMeta.color}`}>
-                      <catMeta.icon className="w-6 h-6" />
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className={`p-2.5 rounded-xl border shrink-0 ${catMeta.color}`}>
+                      <catMeta.icon className="w-5 h-5" />
                     </div>
 
-                    <div className="space-y-0.5">
-                      <h4 className="font-bold text-sm text-white break-all leading-snug">{file.fileName}</h4>
+                    <div className="space-y-0.5 min-w-0">
+                      <h4 className="font-semibold text-sm text-white break-all leading-snug">{file.fileName}</h4>
                       <p className="text-[11px] text-slate-400 font-mono break-all">{file.filePath}</p>
-                      <div className="flex items-center space-x-2 text-[11px] text-slate-500 pt-0.5">
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500 pt-0.5 font-mono tabular-nums">
                         <span>{file.fileSizeMb} MB</span>
-                        <span>•</span>
+                        <span>·</span>
                         <span>{file.modifiedTimestamp}</span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Status Badges */}
-                  <div className="flex flex-col items-end space-y-1">
+                  {/* Status Labels */}
+                  <div className="flex flex-col items-end gap-1 shrink-0">
                     {file.riskLevel === 'malicious' && (
-                      <span className="px-2.5 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/40 text-[10px] font-bold">
+                      <span className="px-2 py-0.5 leading-none rounded bg-red-500/15 text-red-300 border border-red-500/35 text-[10px] font-mono font-semibold">
                         MALICIOUS
                       </span>
                     )}
                     {file.riskLevel === 'suspicious' && (
-                      <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
+                      <span className="px-2 py-0.5 leading-none rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10px] font-mono font-semibold">
                         SUSPICIOUS
                       </span>
                     )}
                     {file.riskLevel === 'safe' && (
-                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold">
+                      <span className="px-2 py-0.5 leading-none rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 text-[10px] font-mono font-semibold">
                         SAFE
                       </span>
                     )}
 
                     {isQuarantined && (
-                      <span className="px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/40 text-[10px] font-bold">
+                      <span className="px-2 py-0.5 leading-none rounded bg-purple-500/15 text-purple-300 border border-purple-500/35 text-[10px] font-mono font-semibold">
                         QUARANTINED
                       </span>
                     )}
@@ -396,7 +398,7 @@ export const FileAccessPanel: React.FC<FileAccessPanelProps> = ({
                 {/* Optional Image Preview */}
                 {file.previewUrl && (
                   <div className="rounded-xl overflow-hidden border border-slate-800 h-32 bg-slate-950 relative">
-                    <img src={file.previewUrl} alt={file.fileName} className="w-full h-full object-cover" />
+                    <img src={file.previewUrl} alt={file.fileName} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                   </div>
                 )}
 

@@ -1,1 +1,318 @@
 @import "tailwindcss";
+
+@theme {
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Plus Jakarta Sans", "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+  font-family: var(--font-sans);
+  background-color: #030712;
+  background-image:
+    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(79, 70, 229, 0.14), transparent 72%),
+    radial-gradient(ellipse 50% 35% at 92% 12%, rgba(14, 165, 233, 0.06), transparent 65%),
+    radial-gradient(ellipse 45% 30% at 8% 85%, rgba(16, 185, 129, 0.04), transparent 65%);
+  background-attachment: fixed;
+  color: #f1f5f9;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+/* Smooth interactive settling without layout thrash */
+button,
+a,
+select,
+input {
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* =========================================================================
+   UNIVERSAL 3D TACTILE BUTTON ARCHITECTURE (Bevel, Extruded Depth, Tilt, Sheen)
+   ========================================================================= */
+@keyframes kg-3d-pulse-ring {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.09);
+  }
+}
+
+@keyframes kg-3d-shimmer-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  55%,
+  100% {
+    transform: translateX(220%) skewX(-22deg);
+  }
+}
+
+:where(button:not(.absolute):not(.fixed):not(.sticky):not(.underline):not([data-flat="true"])) {
+  position: relative;
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition-property: transform, box-shadow, filter, background-color, border-color, color;
+  transition-duration: 160ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -2px 0 rgba(2, 6, 23, 0.5),
+    0 3px 0 0 rgba(2, 6, 23, 0.82),
+    0 8px 16px -6px rgba(2, 6, 23, 0.72);
+}
+
+/* Cursor-tracked glossy 3D spotlight overlay inside button bounds */
+:where(button:not(.absolute):not(.fixed):not(.sticky):not(.underline):not([data-flat="true"]))::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    125px circle at var(--bx, 50%) var(--by, 15%),
+    rgba(255, 255, 255, 0.24),
+    rgba(255, 255, 255, 0.05) 45%,
+    transparent 74%
+  );
+  transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:where(button:not(.absolute):not(.fixed):not(.sticky):not(.underline):not([data-flat="true"]):not(:disabled)):hover::before {
+  opacity: 1;
+}
+
+/* Hover 3D lift + subtle cursor perspective tilt */
+:where(button:not(.absolute):not(.fixed):not(.sticky):not(.underline):not([data-flat="true"]):not(:disabled)):hover {
+  transform: perspective(640px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-2px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -2px 0 rgba(2, 6, 23, 0.45),
+    0 5px 0 0 rgba(2, 6, 23, 0.88),
+    0 14px 24px -8px rgba(15, 23, 42, 0.85);
+}
+
+/* Mechanical key-press depression */
+:where(button:not(.absolute):not(.fixed):not(.sticky):not(.underline):not([data-flat="true"]):not(:disabled)):active {
+  transform: perspective(640px) translateY(2px) scale(0.985);
+  box-shadow:
+    inset 0 2px 4px rgba(2, 6, 23, 0.45),
+    0 1px 0 0 rgba(2, 6, 23, 0.85),
+    0 3px 8px -4px rgba(2, 6, 23, 0.7);
+}
+
+/* Expanding 3D press shockwave ring triggered on pointerdown */
+:where(button[data-kg-pulse="1"]:not(.btn-3d-shimmer):not(.absolute):not(.fixed):not(.sticky):not(.underline):not([data-flat="true"]))::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  pointer-events: none;
+  border: 1.5px solid rgba(165, 180, 252, 0.7);
+  animation: kg-3d-pulse-ring 400ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Colored 3D bottom extrusion & luminous aura per semantic color family */
+:where(
+  button[class*="bg-indigo-"]:not(.underline),
+  button[class*="from-indigo-"]:not(.underline),
+  button[class*="bg-blue-"]:not(.underline),
+  button[class*="from-blue-"]:not(.underline)
+):not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -2px 0 rgba(30, 27, 75, 0.45),
+    0 4px 0 0 #312e81,
+    0 10px 22px -6px rgba(79, 70, 229, 0.52);
+}
+
+:where(
+  button[class*="bg-indigo-"]:not(.underline),
+  button[class*="from-indigo-"]:not(.underline),
+  button[class*="bg-blue-"]:not(.underline),
+  button[class*="from-blue-"]:not(.underline)
+):not(:disabled):hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -2px 0 rgba(30, 27, 75, 0.4),
+    0 6px 0 0 #312e81,
+    0 16px 28px -6px rgba(99, 102, 241, 0.68);
+}
+
+:where(
+  button[class*="bg-indigo-"]:not(.underline),
+  button[class*="from-indigo-"]:not(.underline),
+  button[class*="bg-blue-"]:not(.underline),
+  button[class*="from-blue-"]:not(.underline)
+):not(:disabled):active {
+  box-shadow:
+    inset 0 2px 5px rgba(15, 23, 42, 0.5),
+    0 1px 0 0 #312e81,
+    0 4px 10px -4px rgba(79, 70, 229, 0.55);
+}
+
+:where(
+  button[class*="bg-emerald-"]:not(.underline),
+  button[class*="from-emerald-"]:not(.underline),
+  button[class*="bg-teal-"]:not(.underline)
+):not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -2px 0 rgba(6, 78, 59, 0.45),
+    0 4px 0 0 #065f46,
+    0 10px 22px -6px rgba(16, 185, 129, 0.45);
+}
+
+:where(
+  button[class*="bg-emerald-"]:not(.underline),
+  button[class*="from-emerald-"]:not(.underline),
+  button[class*="bg-teal-"]:not(.underline)
+):not(:disabled):hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    inset 0 -2px 0 rgba(6, 78, 59, 0.4),
+    0 6px 0 0 #065f46,
+    0 16px 28px -6px rgba(16, 185, 129, 0.62);
+}
+
+:where(
+  button[class*="bg-emerald-"]:not(.underline),
+  button[class*="from-emerald-"]:not(.underline),
+  button[class*="bg-teal-"]:not(.underline)
+):not(:disabled):active {
+  box-shadow:
+    inset 0 2px 5px rgba(2, 44, 34, 0.5),
+    0 1px 0 0 #065f46,
+    0 4px 10px -4px rgba(16, 185, 129, 0.5);
+}
+
+:where(
+  button[class*="bg-rose-"]:not(.underline),
+  button[class*="bg-red-"]:not(.underline)
+):not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -2px 0 rgba(76, 5, 25, 0.45),
+    0 4px 0 0 #881337,
+    0 10px 22px -6px rgba(244, 63, 94, 0.45);
+}
+
+:where(
+  button[class*="bg-rose-"]:not(.underline),
+  button[class*="bg-red-"]:not(.underline)
+):not(:disabled):hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -2px 0 rgba(76, 5, 25, 0.4),
+    0 6px 0 0 #881337,
+    0 16px 28px -6px rgba(244, 63, 94, 0.62);
+}
+
+:where(
+  button[class*="bg-amber-"]:not(.underline),
+  button[class*="bg-orange-"]:not(.underline)
+):not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -2px 0 rgba(69, 26, 3, 0.42),
+    0 4px 0 0 #78350f,
+    0 10px 20px -6px rgba(245, 158, 11, 0.4);
+}
+
+:where(
+  button[class*="bg-purple-"]:not(.underline),
+  button[class*="from-purple-"]:not(.underline),
+  button[class*="bg-violet-"]:not(.underline)
+):not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -2px 0 rgba(59, 7, 100, 0.45),
+    0 4px 0 0 #581c87,
+    0 10px 22px -6px rgba(168, 85, 247, 0.42);
+}
+
+/* Subdued recessed 3D state when disabled */
+:where(button:disabled) {
+  opacity: 0.55;
+  transform: none !important;
+  box-shadow: inset 0 1px 2px rgba(2, 6, 23, 0.45);
+}
+
+/* Absolute/fixed/sticky utility buttons still get crisp press response */
+:where(button.absolute, button.fixed, button.sticky):not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 2px 6px rgba(2, 6, 23, 0.65);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+:where(button.absolute, button.fixed, button.sticky):not(:disabled):hover {
+  transform: scale(1.06);
+}
+:where(button.absolute, button.fixed, button.sticky):not(:disabled):active {
+  transform: scale(0.94);
+}
+
+/* Flagship animated 3D glass sheen CTA helper */
+.btn-3d-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.btn-3d-shimmer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 44%;
+  height: 100%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.32), transparent);
+  animation: kg-3d-shimmer-sweep 4.2s ease-in-out infinite;
+}
+
+/* Accessible keyboard focus ring */
+:focus-visible {
+  outline: 2px solid rgba(99, 102, 241, 0.85);
+  outline-offset: 2px;
+}
+
+/* Subtle custom dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.35);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(71, 85, 105, 0.55);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

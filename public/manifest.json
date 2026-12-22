@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "KidsGuardian Safety Hub",
-  "short_name": "KidsGuardian",
+  "name": "kidsGuardianPro",
+  "short_name": "kidsGuardPro",
   "description": "Comprehensive parental control platform with screen time limits, AI web & app content filtering, live location tracking with geofences, and child safety companion.",
   "start_url": "/",
   "scope": "/",

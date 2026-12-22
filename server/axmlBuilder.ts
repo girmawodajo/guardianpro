@@ -65,7 +65,7 @@ export function buildServerBinaryManifest(
         name: 'uses-sdk',
         attrs: [
           { ns: ANDROID_NS, name: 'minSdkVersion', value: 21, type: 'int', resourceId: 0x0101020c },
-          { ns: ANDROID_NS, name: 'targetSdkVersion', value: 34, type: 'int', resourceId: 0x01010270 },
+          { ns: ANDROID_NS, name: 'targetSdkVersion', value: 35, type: 'int', resourceId: 0x01010270 },
         ],
       },
       {

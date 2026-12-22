@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { RouteMovementRecord, KidProfile } from '../types';
+import { detectStoppingPoints, StoppingPointFlag } from '../utils/gpsStopDetector';
 import {
   History,
   Play,
@@ -11,14 +12,14 @@ import {
   Footprints,
   Car,
   Activity,
-  Calendar,
   Filter,
-  Trash2,
   Clock,
-  Radio,
-  ArrowRight,
   ShieldCheck,
   Zap,
+  Trash2,
+  Radio,
+  Crosshair,
+  Flag,
 } from 'lucide-react';
 
 interface RouteHistoryPanelProps {
@@ -26,7 +27,12 @@ interface RouteHistoryPanelProps {
   kids: KidProfile[];
   selectedKidId: string;
   onSelectKid: (id: string) => void;
-  onClearHistory?: () => void;
+  selectedRecordId?: string | null;
+  onSelectRecord?: (record: RouteMovementRecord) => void;
+  autoRecordGps?: boolean;
+  onToggleAutoRecordGps?: () => void;
+  onCaptureAllDevicesGps?: () => void;
+  onClearHistory?: (kidId?: string) => void;
   isSimulating: boolean;
   onToggleSimulation: () => void;
 }
@@ -36,97 +42,153 @@ export const RouteHistoryPanel: React.FC<RouteHistoryPanelProps> = ({
   kids,
   selectedKidId,
   onSelectKid,
+  selectedRecordId,
+  onSelectRecord,
+  autoRecordGps = true,
+  onToggleAutoRecordGps,
+  onCaptureAllDevicesGps,
   onClearHistory,
   isSimulating,
   onToggleSimulation,
 }) => {
-  const [activeDateFilter, setActiveDateFilter] = useState<string>('all');
+  const [deviceScope, setDeviceScope] = useState<'selected' | 'all'>('selected');
   const [activeActivityFilter, setActiveActivityFilter] = useState<string>('all');
   const [playbackIndex, setPlaybackIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 10000);
+    return () => clearInterval(t);
+  }, []);
 
   const selectedKid = kids.find((k) => k.id === selectedKidId) || kids[0];
 
-  // Filter records by selected kid and filter criteria
-  const kidRecords = records
-    .filter((r) => r.kidId === selectedKidId)
-    .filter((r) => (activeActivityFilter === 'all' ? true : r.activity === activeActivityFilter));
+  const baseDeviceRecords = useMemo(
+    () => records.filter((r) => (deviceScope === 'all' ? true : r.kidId === selectedKidId)),
+    [records, deviceScope, selectedKidId]
+  );
 
-  // Auto playback effect
+  const stoppingFlags = useMemo(
+    () => detectStoppingPoints(baseDeviceRecords, nowMs),
+    [baseDeviceRecords, nowMs]
+  );
+
+  const stopByWaypointId = useMemo(() => {
+    const map = new Map<string, StoppingPointFlag>();
+    for (const flag of stoppingFlags) {
+      for (const wpId of flag.waypointIds) {
+        map.set(wpId, flag);
+      }
+    }
+    return map;
+  }, [stoppingFlags]);
+
+  const scopedRecords = baseDeviceRecords.filter((r) =>
+    activeActivityFilter === 'all' ? true : r.activity === activeActivityFilter
+  );
+
+  // Sync playbackIndex when user clicks a pin directly on InteractiveMap
   useEffect(() => {
-    let timer: any;
-    if (isPlaying && kidRecords.length > 0) {
+    if (!selectedRecordId) return;
+    const foundIdx = scopedRecords.findIndex((r) => r.id === selectedRecordId);
+    if (foundIdx >= 0 && foundIdx !== playbackIndex) {
+      setPlaybackIndex(foundIdx);
+    }
+  }, [selectedRecordId, scopedRecords, playbackIndex]);
+
+  useEffect(() => {
+    if (playbackIndex >= scopedRecords.length && scopedRecords.length > 0) {
+      setPlaybackIndex(0);
+    }
+  }, [scopedRecords.length, playbackIndex]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    if (isPlaying && scopedRecords.length > 0) {
       timer = setInterval(() => {
         setPlaybackIndex((prev) => {
-          if (prev >= kidRecords.length - 1) {
+          const next = prev + 1;
+          if (next >= scopedRecords.length) {
             setIsPlaying(false);
             return prev;
           }
-          return prev + 1;
+          const rec = scopedRecords[next];
+          if (rec && onSelectRecord) onSelectRecord(rec);
+          return next;
         });
-      }, 1500 / playbackSpeed);
+      }, 1400 / playbackSpeed);
     }
-    return () => clearInterval(timer);
-  }, [isPlaying, kidRecords.length, playbackSpeed]);
+    return () => {
+      if (timer) clearInterval(timer);
+    };
+  }, [isPlaying, scopedRecords, playbackSpeed, onSelectRecord]);
 
-  // Calculate distance & stats
-  const totalPoints = kidRecords.length;
-  const currentRecord = kidRecords[playbackIndex] || kidRecords[0];
+  const totalPoints = scopedRecords.length;
+  const currentRecord = scopedRecords[playbackIndex] || scopedRecords[0];
 
-  const peakSpeed = kidRecords.reduce((max, r) => Math.max(max, r.speedKmH), 0);
+  const peakSpeed = scopedRecords.reduce((max, r) => Math.max(max, r.speedKmH), 0);
   const avgSpeed =
-    kidRecords.length > 0
-      ? (kidRecords.reduce((sum, r) => sum + r.speedKmH, 0) / kidRecords.length).toFixed(1)
+    scopedRecords.length > 0
+      ? (scopedRecords.reduce((sum, r) => sum + r.speedKmH, 0) / scopedRecords.length).toFixed(1)
       : '0.0';
 
-  // Export CSV handler
+  const handleSelectRow = (rec: RouteMovementRecord, idx: number) => {
+    setPlaybackIndex(idx);
+    if (rec.kidId !== selectedKidId) {
+      onSelectKid(rec.kidId);
+    }
+    onSelectRecord?.(rec);
+  };
+
   const handleExportCsv = () => {
-    if (kidRecords.length === 0) return;
-    const headers = 'ID,Kid,Timestamp,Date,Latitude,Longitude,Speed_kmh,Activity,Location_Name,Battery\n';
-    const rows = kidRecords
-      .map(
-        (r) =>
-          `"${r.id}","${selectedKid.name}","${r.timestamp}","${r.date}",${r.lat},${r.lng},${r.speedKmH},"${r.activity}","${r.locationName.replace(/"/g, '""')}",${r.batteryLevel}%`
-      )
+    if (scopedRecords.length === 0) return;
+    const headers = 'ID,Device_Owner,Timestamp,Date,Latitude,Longitude,Speed_kmh,Activity,Location_Name,Battery,Accuracy_m\n';
+    const rows = scopedRecords
+      .map((r) => {
+        const owner = kids.find((k) => k.id === r.kidId)?.name || r.kidId;
+        return `"${r.id}","${owner}","${r.timestamp}","${r.date}",${r.lat},${r.lng},${r.speedKmH},"${r.activity}","${r.locationName.replace(/"/g, '""')}",${r.batteryLevel}%,${r.accuracyMeters}`;
+      })
       .join('\n');
     const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `${selectedKid.name.toLowerCase().replace(/\s+/g, '_')}_route_history.csv`);
+    const prefix = deviceScope === 'all' ? 'all_devices' : selectedKid.name.toLowerCase().replace(/\s+/g, '_');
+    link.setAttribute('download', `${prefix}_gps_activity_log.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  const getActivityBadge = (act: string) => {
+  const getActivityLabel = (act: string) => {
     switch (act) {
       case 'walking':
         return (
-          <span className="bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-md text-[10px] font-medium flex items-center space-x-1">
-            <Footprints className="w-3 h-3" />
+          <span className="text-emerald-400 text-xs font-medium flex items-center gap-1.5">
+            <Footprints className="w-3.5 h-3.5 shrink-0" />
             <span>Walking</span>
           </span>
         );
       case 'driving':
         return (
-          <span className="bg-amber-500/10 text-amber-400 border border-amber-500/30 px-2 py-0.5 rounded-md text-[10px] font-medium flex items-center space-x-1">
-            <Car className="w-3 h-3" />
-            <span>Vehicle / Bus</span>
+          <span className="text-amber-400 text-xs font-medium flex items-center gap-1.5">
+            <Car className="w-3.5 h-3.5 shrink-0" />
+            <span>Transit</span>
           </span>
         );
       case 'cycling':
         return (
-          <span className="bg-blue-500/10 text-blue-400 border border-blue-500/30 px-2 py-0.5 rounded-md text-[10px] font-medium flex items-center space-x-1">
-            <Activity className="w-3 h-3" />
+          <span className="text-indigo-400 text-xs font-medium flex items-center gap-1.5">
+            <Activity className="w-3.5 h-3.5 shrink-0" />
             <span>Cycling</span>
           </span>
         );
       default:
         return (
-          <span className="bg-slate-800 text-slate-400 border border-slate-700 px-2 py-0.5 rounded-md text-[10px] font-medium flex items-center space-x-1">
-            <MapPin className="w-3 h-3 text-slate-400" />
+          <span className="text-slate-400 text-xs font-medium flex items-center gap-1.5">
+            <MapPin className="w-3.5 h-3.5 shrink-0" />
             <span>Stationary</span>
           </span>
         );
@@ -134,117 +196,231 @@ export const RouteHistoryPanel: React.FC<RouteHistoryPanelProps> = ({
   };
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-6 shadow-2xl text-slate-100">
-      {/* Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800">
-        <div className="flex items-center space-x-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-600/20 text-blue-400 flex items-center justify-center border border-blue-500/30">
+    <div className="bg-slate-900/75 border border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-6 text-slate-100">
+      {/* Header Row */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center border border-indigo-500/30 shrink-0">
             <History className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="font-bold text-lg text-white flex items-center gap-2">
-              Route History & Movement Logs
-              <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center space-x-1">
-                <Radio className="w-3 h-3 animate-pulse text-emerald-400" />
-                <span>REC LIVE</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-display font-bold text-base sm:text-lg text-white">
+                GPS Activity Recorder &amp; Route Map Log
+              </h3>
+              <span
+                className={`text-xs font-medium font-mono ${
+                  isSimulating || autoRecordGps ? 'text-emerald-400' : 'text-slate-400'
+                }`}
+              >
+                · {isSimulating ? 'Recording Live' : autoRecordGps ? 'Auto-Recording Active' : 'Paused'}
               </span>
-            </h3>
-            <p className="text-xs text-slate-400">
-              Continuous GPS tracking records every movement with speed & timeline playback
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Click any row or scrub the timeline to pinpoint recorded GPS waypoints directly on the map
             </p>
           </div>
         </div>
 
-        {/* Actions Bar */}
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onToggleAutoRecordGps && (
+            <button
+              type="button"
+              onClick={onToggleAutoRecordGps}
+              className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition whitespace-nowrap cursor-pointer ${
+                autoRecordGps
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                  : 'bg-slate-950/80 text-slate-400 border-slate-800 hover:text-slate-200'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span>{autoRecordGps ? 'Auto-Record ON' : 'Auto-Record OFF'}</span>
+            </button>
+          )}
+
+          {onCaptureAllDevicesGps && (
+            <button
+              type="button"
+              onClick={onCaptureAllDevicesGps}
+              className="px-3 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
+            >
+              <Crosshair className="w-3.5 h-3.5 shrink-0" />
+              <span>Record All Now</span>
+            </button>
+          )}
+
           <button
+            type="button"
             onClick={onToggleSimulation}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center space-x-1.5 border transition-all ${
+            className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition whitespace-nowrap cursor-pointer ${
               isSimulating
-                ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold shadow-md shadow-amber-500/20 animate-pulse'
-                : 'bg-slate-800 hover:bg-slate-700 text-amber-400 border-amber-500/30'
+                ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                : 'bg-slate-950/80 hover:bg-slate-800 text-amber-300 border-amber-500/30'
             }`}
           >
-            <Zap className="w-3.5 h-3.5" />
-            <span>{isSimulating ? 'Recording Movement Walk...' : 'Simulate & Record Walk'}</span>
+            <Zap className="w-3.5 h-3.5 shrink-0" />
+            <span>{isSimulating ? 'Stop Walk' : 'Simulate Walk'}</span>
           </button>
 
           <button
+            type="button"
             onClick={handleExportCsv}
-            disabled={kidRecords.length === 0}
-            className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-400 border border-slate-700 text-xs font-semibold flex items-center space-x-1.5 transition-all disabled:opacity-50"
+            disabled={scopedRecords.length === 0}
+            className="px-3 py-2 rounded-xl bg-slate-950/80 hover:bg-slate-800 text-slate-200 border border-slate-700/80 text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-50 whitespace-nowrap cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
+            <Download className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            <span>CSV</span>
           </button>
+
+          {onClearHistory && scopedRecords.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onClearHistory(deviceScope === 'all' ? undefined : selectedKidId)}
+              className="p-2 rounded-xl bg-slate-950/80 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-800 hover:border-rose-500/40 transition cursor-pointer"
+              title={deviceScope === 'all' ? 'Clear all GPS logs' : `Clear ${selectedKid.name}'s GPS log`}
+              aria-label="Clear GPS logs"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Movement Stats Overview Bar */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800">
-          <span className="text-[11px] text-slate-400 font-medium block">Total Recorded Waypoints</span>
-          <span className="text-xl font-bold text-white font-mono mt-0.5 block">{totalPoints} points</span>
+      {/* Summary Telemetry Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-slate-950/75 p-4 rounded-xl border border-slate-800/80">
+          <span className="text-xs text-slate-400 block">Recorded GPS Activities</span>
+          <span className="font-display text-xl font-bold text-white font-mono tabular-nums mt-1 block">
+            {totalPoints}
+          </span>
         </div>
-        <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800">
-          <span className="text-[11px] text-slate-400 font-medium block">Peak Speed</span>
-          <span className="text-xl font-bold text-amber-400 font-mono mt-0.5 block">{peakSpeed.toFixed(1)} km/h</span>
+        <div className="bg-slate-950/75 p-4 rounded-xl border border-slate-800/80">
+          <span className="text-xs text-slate-400 block">Flagged Stopping Places</span>
+          <span className="font-display text-xl font-bold text-rose-300 font-mono tabular-nums mt-1 flex items-center gap-1.5">
+            <Flag className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{stoppingFlags.length}</span>
+          </span>
         </div>
-        <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800">
-          <span className="text-[11px] text-slate-400 font-medium block">Average Moving Speed</span>
-          <span className="text-xl font-bold text-blue-400 font-mono mt-0.5 block">{avgSpeed} km/h</span>
+        <div className="bg-slate-950/75 p-4 rounded-xl border border-slate-800/80">
+          <span className="text-xs text-slate-400 block">Peak / Avg Speed</span>
+          <span className="font-display text-xl font-bold text-amber-300 font-mono tabular-nums mt-1 block">
+            {peakSpeed.toFixed(1)} <span className="text-xs text-slate-400 font-normal">/ {avgSpeed} km/h</span>
+          </span>
         </div>
-        <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800">
-          <span className="text-[11px] text-slate-400 font-medium block">GPS Status & Battery</span>
-          <span className="text-xl font-bold text-emerald-400 font-mono mt-0.5 block flex items-center space-x-1">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>{selectedKid.batteryLevel}% Bat</span>
+        <div className="bg-slate-950/75 p-4 rounded-xl border border-slate-800/80">
+          <span className="text-xs text-slate-400 block">Selected Device Battery</span>
+          <span className="font-display text-xl font-bold text-emerald-400 font-mono tabular-nums mt-1 flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>{selectedKid.batteryLevel}%</span>
           </span>
         </div>
       </div>
 
-      {/* Interactive Timeline Route Replay Controller */}
-      {kidRecords.length > 0 && (
-        <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
+      {/* Flagged Stopping Places & Dwell Duration Cards */}
+      {stoppingFlags.length > 0 && (
+        <div className="bg-slate-950/75 p-4 rounded-xl border border-slate-800/80 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="font-display font-bold text-xs uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
+              <Flag className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <span>Flagged Stopping Points &amp; Dwell Durations ({stoppingFlags.length})</span>
+            </h4>
+            <span className="text-[11px] text-slate-400">
+              Click any stop flag to pinpoint it on the map
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {stoppingFlags.slice(0, 9).map((stop) => {
+              const ownerName = kids.find((k) => k.id === stop.kidId)?.name.split(' ')[0] || stop.kidId;
+              const isSelected = Boolean(selectedRecordId && stop.waypointIds.includes(selectedRecordId));
+              return (
+                <button
+                  key={stop.id}
+                  type="button"
+                  onClick={() => {
+                    if (stop.kidId !== selectedKidId) onSelectKid(stop.kidId);
+                    onSelectRecord?.(stop.representativeRecord);
+                  }}
+                  className={`text-left p-3 rounded-xl border transition cursor-pointer flex items-start justify-between gap-2.5 ${
+                    isSelected
+                      ? 'bg-rose-950/35 border-rose-500/50'
+                      : 'bg-slate-900/75 border-slate-800 hover:border-rose-500/40'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 leading-none rounded bg-slate-800 text-indigo-300 text-[10px] font-semibold shrink-0">
+                        {ownerName}
+                      </span>
+                      <span className="text-xs font-bold text-white truncate">{stop.locationName}</span>
+                    </div>
+                    <p className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      {stop.arrivedAt} → {stop.departedAt}
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-1 rounded-lg font-mono text-[11px] font-bold tabular-nums shrink-0 border ${
+                      stop.isOngoing
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : 'bg-rose-500/15 text-rose-200 border-rose-500/35'
+                    }`}
+                  >
+                    {stop.dwellLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Route Playback Bar Synced with Map */}
+      {scopedRecords.length > 0 && (
+        <div className="bg-slate-950/75 p-4 rounded-xl border border-slate-800/80 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center space-x-2">
-              <span className="font-bold text-white flex items-center space-x-1.5">
-                <Clock className="w-4 h-4 text-blue-400" />
-                <span>Animated Route Playback</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-display font-bold text-white flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-indigo-400" />
+                <span>Map Timeline Replay</span>
               </span>
               {currentRecord && (
-                <span className="text-slate-400 font-mono bg-slate-900 px-2 py-0.5 rounded text-[11px]">
-                  Step {playbackIndex + 1} / {kidRecords.length} • {currentRecord.timestamp}
+                <span className="text-slate-400 font-mono tabular-nums text-[11px]">
+                  · Waypoint {playbackIndex + 1} of {scopedRecords.length} · {currentRecord.timestamp}
                 </span>
               )}
             </div>
 
-            {/* Controls */}
-            <div className="flex items-center space-x-2">
+            <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={() => setIsPlaying(!isPlaying)}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold flex items-center space-x-1 shadow-md"
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold flex items-center gap-1.5 transition cursor-pointer"
               >
                 {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                <span>{isPlaying ? 'Pause' : 'Play Path'}</span>
+                <span>{isPlaying ? 'Pause' : 'Replay on Map'}</span>
               </button>
 
               <button
-                onClick={() => setPlaybackIndex(0)}
-                className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700"
-                title="Reset Playback to Start"
+                type="button"
+                onClick={() => {
+                  setPlaybackIndex(0);
+                  if (scopedRecords[0]) onSelectRecord?.(scopedRecords[0]);
+                }}
+                className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 cursor-pointer"
+                title="Reset Playback to Latest"
+                aria-label="Reset playback"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
 
-              {/* Speed Buttons */}
-              <div className="flex bg-slate-900 p-0.5 rounded-lg border border-slate-800 text-[10px]">
+              <div className="flex bg-slate-900 p-0.5 rounded-lg border border-slate-800 text-[11px] font-mono tabular-nums">
                 {[1, 2, 5].map((speed) => (
                   <button
                     key={speed}
+                    type="button"
                     onClick={() => setPlaybackSpeed(speed)}
-                    className={`px-2 py-0.5 rounded-md font-mono ${
-                      playbackSpeed === speed ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                    className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                      playbackSpeed === speed ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
                     {speed}x
@@ -254,63 +430,91 @@ export const RouteHistoryPanel: React.FC<RouteHistoryPanelProps> = ({
             </div>
           </div>
 
-          {/* Timeline Slider Scrubber */}
           <input
             type="range"
             min="0"
-            max={kidRecords.length - 1}
+            max={Math.max(0, scopedRecords.length - 1)}
             value={playbackIndex}
-            onChange={(e) => setPlaybackIndex(Number(e.target.value))}
-            className="w-full accent-blue-500 cursor-pointer"
+            onChange={(e) => {
+              const idx = Number(e.target.value);
+              setPlaybackIndex(idx);
+              if (scopedRecords[idx]) {
+                onSelectRecord?.(scopedRecords[idx]);
+              }
+            }}
+            className="w-full accent-indigo-500 cursor-pointer"
           />
 
-          {/* Current Waypoint Snapshot Box */}
           {currentRecord && (
-            <div className="bg-slate-900/90 p-3 rounded-lg border border-slate-800 flex flex-wrap items-center justify-between text-xs gap-2">
-              <div className="flex items-center space-x-2">
-                <MapPin className="w-4 h-4 text-blue-400 shrink-0" />
+            <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between text-xs gap-2">
+              <div className="flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-indigo-400 shrink-0" />
                 <div>
-                  <span className="font-bold text-white block">{currentRecord.locationName}</span>
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    Lat: {currentRecord.lat.toFixed(4)}, Lng: {currentRecord.lng.toFixed(4)}
+                  <span className="font-semibold text-white block">
+                    {kids.find((k) => k.id === currentRecord.kidId)?.name || currentRecord.kidId} —{' '}
+                    {currentRecord.locationName}
+                  </span>
+                  <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                    {currentRecord.lat.toFixed(4)}, {currentRecord.lng.toFixed(4)} · ±{currentRecord.accuracyMeters}m
                   </span>
                 </div>
               </div>
 
-              <div className="flex items-center space-x-3">
-                {getActivityBadge(currentRecord.activity)}
-                <span className="font-mono text-amber-400 font-bold bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20 text-[11px]">
-                  {currentRecord.speedKmH} km/h
-                </span>
-                <span className="text-slate-400 text-[11px] font-mono">{currentRecord.timestamp}</span>
+              <div className="flex items-center gap-4 font-mono tabular-nums">
+                {getActivityLabel(currentRecord.activity)}
+                <span className="text-amber-300 font-semibold text-xs">{currentRecord.speedKmH} km/h</span>
+                <span className="text-slate-400 text-xs">{currentRecord.timestamp}</span>
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Movement Log Data Table */}
+      {/* Chronological Movement Table */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-          <h4 className="font-bold text-sm text-slate-200 flex items-center space-x-2">
-            <Footprints className="w-4 h-4 text-emerald-400" />
-            <span>Chronological Movement Log</span>
-          </h4>
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="font-display font-bold text-sm text-slate-200 flex items-center gap-2">
+              <Footprints className="w-4 h-4 text-emerald-400" />
+              <span>Recorded GPS Activity Log</span>
+            </h4>
 
-          {/* Activity Filter Chips */}
-          <div className="flex items-center space-x-1.5 text-[11px]">
-            <span className="text-slate-400 mr-1 flex items-center space-x-1">
-              <Filter className="w-3 h-3" />
-              <span>Filter:</span>
+            <div className="inline-flex bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setDeviceScope('selected')}
+                className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
+                  deviceScope === 'selected' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {selectedKid.name.split(' ')[0]} Only
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeviceScope('all')}
+                className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
+                  deviceScope === 'all' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                All Devices ({records.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-slate-400 mr-1 flex items-center gap-1">
+              <Filter className="w-3.5 h-3.5" />
+              <span>Mode:</span>
             </span>
             {['all', 'walking', 'driving', 'stationary'].map((act) => (
               <button
                 key={act}
+                type="button"
                 onClick={() => setActiveActivityFilter(act)}
-                className={`px-2.5 py-1 rounded-lg capitalize font-medium transition-all ${
+                className={`px-2.5 py-1 rounded-lg capitalize font-medium transition cursor-pointer ${
                   activeActivityFilter === act
-                    ? 'bg-blue-600 text-white font-semibold'
-                    : 'bg-slate-950 hover:bg-slate-800 text-slate-400 border border-slate-800'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-950/80 hover:bg-slate-800 text-slate-400 border border-slate-800'
                 }`}
               >
                 {act}
@@ -319,44 +523,72 @@ export const RouteHistoryPanel: React.FC<RouteHistoryPanelProps> = ({
           </div>
         </div>
 
-        {kidRecords.length === 0 ? (
-          <div className="bg-slate-950 p-8 rounded-xl border border-slate-800 text-center text-slate-400">
+        {scopedRecords.length === 0 ? (
+          <div className="bg-slate-950/70 p-8 rounded-xl border border-slate-800 text-center text-slate-400">
             <Navigation className="w-8 h-8 text-slate-600 mx-auto mb-2" />
-            <p className="text-xs font-medium">No recorded movements found matching filter.</p>
-            <p className="text-[10px] text-slate-500 mt-1">Start "Simulate GPS Walk" to record continuous movements live.</p>
+            <p className="text-xs font-medium text-slate-300">No recorded GPS activities match this filter.</p>
+            <p className="text-xs text-slate-500 mt-1">
+              Click &ldquo;Record All Now&rdquo; or &ldquo;Simulate Walk&rdquo; to capture GPS waypoints on the map.
+            </p>
           </div>
         ) : (
-          <div className="bg-slate-950 rounded-xl border border-slate-800 overflow-hidden shadow-inner">
-            <div className="max-h-[300px] overflow-y-auto divide-y divide-slate-800 text-xs">
-              {kidRecords.map((rec, idx) => (
-                <div
-                  key={rec.id}
-                  onClick={() => setPlaybackIndex(idx)}
-                  className={`p-3 flex items-center justify-between hover:bg-slate-900/80 transition-all cursor-pointer ${
-                    playbackIndex === idx ? 'bg-blue-900/20 border-l-4 border-l-blue-500' : ''
-                  }`}
-                >
-                  <div className="flex items-center space-x-3">
-                    <span className="font-mono text-[10px] text-slate-500 w-5 text-right">{idx + 1}</span>
-                    <div>
-                      <h5 className="font-semibold text-slate-200 text-xs flex items-center gap-1.5">
-                        {rec.locationName}
-                      </h5>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        {rec.lat.toFixed(4)}, {rec.lng.toFixed(4)} • ±{rec.accuracyMeters}m
+          <div className="bg-slate-950/75 rounded-xl border border-slate-800/80 overflow-hidden">
+            <div className="hidden sm:grid grid-cols-12 px-4 py-2.5 border-b border-slate-800/80 text-[11px] font-semibold text-slate-400 bg-slate-900/50">
+              <div className="col-span-6">Device · Location &amp; Coordinates</div>
+              <div className="col-span-2">Activity</div>
+              <div className="col-span-2 text-right">Velocity</div>
+              <div className="col-span-2 text-right">Time</div>
+            </div>
+            <div className="max-h-[300px] overflow-y-auto divide-y divide-slate-800/70 text-xs">
+              {scopedRecords.map((rec, idx) => {
+                const isSelectedRow = playbackIndex === idx || selectedRecordId === rec.id;
+                const ownerName = kids.find((k) => k.id === rec.kidId)?.name.split(' ')[0] || rec.kidId;
+                const stopFlag = stopByWaypointId.get(rec.id);
+                return (
+                  <div
+                    key={rec.id}
+                    onClick={() => handleSelectRow(rec, idx)}
+                    className={`px-4 py-3 grid grid-cols-1 sm:grid-cols-12 items-center gap-2 transition cursor-pointer ${
+                      isSelectedRow
+                        ? 'bg-indigo-600/15 ring-1 ring-inset ring-indigo-500/40'
+                        : 'hover:bg-slate-900/70'
+                    }`}
+                  >
+                    <div className="sm:col-span-6 flex items-center gap-3 min-w-0">
+                      <span className="font-mono text-[11px] text-slate-500 w-5 text-right tabular-nums shrink-0">
+                        {idx + 1}
                       </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 leading-none rounded bg-slate-800 text-indigo-300 text-[10px] font-semibold shrink-0">
+                            {ownerName}
+                          </span>
+                          {stopFlag && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 leading-none rounded bg-rose-500/20 text-rose-200 border border-rose-500/35 text-[10px] font-mono font-bold shrink-0">
+                              <Flag className="w-2.5 h-2.5 text-rose-400" />
+                              <span>{stopFlag.dwellLabel}</span>
+                            </span>
+                          )}
+                          <h5 className="font-semibold text-slate-200 text-xs truncate">{rec.locationName}</h5>
+                        </div>
+                        <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                          {rec.lat.toFixed(4)}, {rec.lng.toFixed(4)} · ±{rec.accuracyMeters}m · {rec.batteryLevel}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="sm:col-span-2">{getActivityLabel(rec.activity)}</div>
+
+                    <div className="sm:col-span-2 sm:text-right font-mono text-xs text-amber-300 font-semibold tabular-nums">
+                      {rec.speedKmH} km/h
+                    </div>
+
+                    <div className="sm:col-span-2 sm:text-right font-mono text-[11px] text-slate-400 tabular-nums">
+                      {rec.timestamp}
                     </div>
                   </div>
-
-                  <div className="flex items-center space-x-4">
-                    {getActivityBadge(rec.activity)}
-                    <span className="font-mono text-xs text-amber-400 font-semibold w-16 text-right">
-                      {rec.speedKmH} km/h
-                    </span>
-                    <span className="font-mono text-[11px] text-slate-400 w-20 text-right">{rec.timestamp}</span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

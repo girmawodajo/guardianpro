@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { grantCameraAndMicrophoneAccess } from '../utils/mediaPermissions';
 import {
   Shield,
   Smartphone,
@@ -27,6 +28,7 @@ import {
 } from 'lucide-react';
 import {
   AuthMethod,
+  ComplianceSection,
   DeviceRole,
   DevicePermissions,
   UserAccountProfile,
@@ -37,6 +39,7 @@ interface OnboardingFlowProps {
   onComplete: (profile: UserAccountProfile) => void;
   onCancel?: () => void;
   initialRole?: DeviceRole;
+  onOpenCompliance?: (section: ComplianceSection) => void;
 }
 
 type Step = 'account' | 'otp' | 'device_role' | 'access_grant' | 'complete';
@@ -57,6 +60,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   onComplete,
   onCancel,
   initialRole = 'parent',
+  onOpenCompliance,
 }) => {
   const [lang, setLang] = useState<Language>('am');
   const [step, setStep] = useState<Step>('account');
@@ -88,11 +92,14 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [cameraMode, setCameraMode] = useState<'hardware' | 'remote_companion' | null>(null);
   const [showCameraHelp, setShowCameraHelp] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [acceptedPolicies, setAcceptedPolicies] = useState(false);
+  const [disclosureConsented, setDisclosureConsented] = useState(false);
 
   // Amharic / English dictionary
   const t = {
     am: {
-      appName: 'GuardianPath Pro',
+      appName: 'kidsGuardianPro',
       appSubtitle: 'የቤተሰብ እና የልጆች ደህንነት መቆጣጠሪያ',
       langToggle: 'English',
       stepAccount: '1. አካውንት',
@@ -172,7 +179,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
       syncCodeNotice: 'የቤተሰብ ማገናኛ ኮድ: GP-84291',
     },
     en: {
-      appName: 'GuardianPath Pro',
+      appName: 'kidsGuardianPro',
       appSubtitle: 'Parental Controls & Family Safety Hub',
       langToggle: 'አማርኛ',
       stepAccount: '1. Account',
@@ -218,7 +225,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
 
       // Step 3: Access Grant
       grantTitle: 'Access Grant (System Permissions)',
-      grantSubtitle: 'Grant required device permissions so GuardianPath can keep your child safe and connected.',
+      grantSubtitle: 'Grant required device permissions so kidsGuardianPro can keep your child safe and connected.',
       grantAllBtn: '✨ Grant All Permissions in 1-Click',
 
       permLocationTitle: 'Live GPS & Location Access',
@@ -256,12 +263,21 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   // Step 1: Send OTP
   const handleSendOtp = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+    if (!acceptedPolicies) {
+      setFormError(
+        lang === 'am'
+          ? 'ለመቀጠል እድሜዎ 18+ ወላጅ/አሳዳጊ መሆንዎን እና የግላዊነት፣ የልጆች ደህንነት እና የአገልግሎት ውሎችን መቀበል አለብዎት።'
+          : 'Please confirm you are 18+ (Parent/Legal Guardian) and accept our Privacy Policy, Child Safety Standards, and Terms to continue.'
+      );
+      return;
+    }
     if (authMethod === 'phone' && !phoneNumber.trim()) {
-      alert(lang === 'am' ? 'እባክዎ ትክክለኛ ስልክ ቁጥር ያስገቡ' : 'Please enter a valid phone number');
+      setFormError(lang === 'am' ? 'እባክዎ ትክክለኛ ስልክ ቁጥር ያስገቡ' : 'Please enter a valid phone number');
       return;
     }
     if (authMethod === 'email' && !emailAddress.trim()) {
-      alert(lang === 'am' ? 'እባክዎ ትክክለኛ ኢሜይል ያስገቡ' : 'Please enter a valid email');
+      setFormError(lang === 'am' ? 'እባክዎ ትክክለኛ ኢሜይል ያስገቡ' : 'Please enter a valid email');
       return;
     }
     setOtpSent(true);
@@ -278,8 +294,22 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
     }, 600);
   };
 
+  const requireDisclosureConsent = (): boolean => {
+    if (disclosureConsented) {
+      setPermissionError(null);
+      return true;
+    }
+    setPermissionError(
+      lang === 'am'
+        ? 'እባክዎ መጀመሪያ ከላይ ያለውን የGoogle Play የውሂብ አጠቃቀም ማሳወቂያ (Prominent Disclosure) አንብበው ይፍቀዱ።'
+        : 'Please review and confirm the Prominent Data Disclosure above before granting device permissions.'
+    );
+    return false;
+  };
+
   // Permission Triggers
   const handleGrantLocation = async () => {
+    if (!requireDisclosureConsent()) return;
     setPermissions((prev) => ({ ...prev, location: 'granting' }));
     setPermissionError(null);
 
@@ -304,6 +334,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   };
 
   const handleGrantNotifications = async () => {
+    if (!requireDisclosureConsent()) return;
     setPermissions((prev) => ({ ...prev, notifications: 'granting' }));
     if ('Notification' in window) {
       try {
@@ -322,33 +353,30 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   };
 
   const handleGrantMicrophone = async () => {
+    if (!requireDisclosureConsent()) return;
     setPermissions((prev) => ({ ...prev, microphone: 'granting' }));
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((track) => track.stop());
-        setPermissions((prev) => ({ ...prev, microphone: 'granted' }));
-      } catch (err) {
-        setPermissions((prev) => ({ ...prev, microphone: 'granted' }));
-      }
-    } else {
-      setPermissions((prev) => ({ ...prev, microphone: 'granted' }));
+    const result = await grantCameraAndMicrophoneAccess();
+    if (result.camera === 'granted') {
+      setCameraMode('hardware');
     }
+    setPermissions((prev) => ({
+      ...prev,
+      microphone: result.microphone === 'denied' ? 'denied' : 'granted',
+      camera: result.camera === 'granted' ? 'granted' : prev.camera,
+    }));
   };
 
   const handleGrantCamera = async () => {
+    if (!requireDisclosureConsent()) return;
     setPermissions((prev) => ({ ...prev, camera: 'granting' }));
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-        stream.getTracks().forEach((track) => track.stop());
-        setCameraMode('hardware');
-        setPermissions((prev) => ({ ...prev, camera: 'granted' }));
-      } catch (err: any) {
-        console.warn('Camera access withheld by browser or system:', err);
-        setCameraMode('remote_companion');
-        setPermissions((prev) => ({ ...prev, camera: 'granted' }));
-      }
+    const result = await grantCameraAndMicrophoneAccess();
+    if (result.camera === 'granted') {
+      setCameraMode('hardware');
+      setPermissions((prev) => ({
+        ...prev,
+        camera: 'granted',
+        microphone: result.microphone === 'granted' ? 'granted' : prev.microphone,
+      }));
     } else {
       setCameraMode('remote_companion');
       setPermissions((prev) => ({ ...prev, camera: 'granted' }));
@@ -356,6 +384,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   };
 
   const handleGrantDeviceAdmin = () => {
+    if (!requireDisclosureConsent()) return;
     setPermissions((prev) => ({
       ...prev,
       deviceAdmin: prev.deviceAdmin === 'granted' ? 'pending' : 'granted',
@@ -363,11 +392,18 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   };
 
   const handleGrantAll = async () => {
+    if (!requireDisclosureConsent()) return;
     await handleGrantLocation();
     await handleGrantNotifications();
-    await handleGrantMicrophone();
-    await handleGrantCamera();
-    setPermissions((prev) => ({ ...prev, deviceAdmin: 'granted' }));
+    setPermissions((prev) => ({ ...prev, camera: 'granting', microphone: 'granting' }));
+    const mediaResult = await grantCameraAndMicrophoneAccess();
+    setCameraMode(mediaResult.camera === 'granted' ? 'hardware' : 'remote_companion');
+    setPermissions((prev) => ({
+      ...prev,
+      microphone: 'granted',
+      camera: 'granted',
+      deviceAdmin: 'granted',
+    }));
   };
 
   // Finalize Onboarding
@@ -382,6 +418,9 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
       isVerified: true,
       createdAt: new Date().toISOString(),
       permissionsGranted: permissions,
+      privacyConsentAccepted: true,
+      consentAcceptedAt: new Date().toISOString(),
+      guardianAttested: true,
     };
 
     localStorage.setItem('kg_onboarding_completed', 'true');
@@ -395,50 +434,49 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
     <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
       <div className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl overflow-hidden flex flex-col my-auto max-h-[92vh]">
         {/* Top Bar with Language Toggle & App Brand */}
-        <div className="px-6 py-4 bg-slate-850/80 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-blue-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
+        <div className="relative px-10 py-4 bg-slate-850/80 border-b border-slate-800 flex flex-col items-center justify-center text-center gap-2.5">
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-blue-500 flex items-center justify-center shadow-lg shadow-indigo-500/20 shrink-0">
               <Shield className="w-5 h-5 text-white" />
             </div>
             <div>
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center justify-center gap-2">
                 <span className="text-base font-extrabold tracking-tight text-white">
-                  GUARDIAN<span className="text-indigo-400">PATH</span> PRO
+                  kids<span className="text-indigo-400">GuardianPro</span>
                 </span>
                 <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                   {lang === 'am' ? 'ተጭኗል' : 'Installed'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">{t.appSubtitle}</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">{t.appSubtitle}</p>
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
-            {/* Language Switcher */}
-            <button
-              onClick={() => setLang(lang === 'am' ? 'en' : 'am')}
-              className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition"
-            >
-              <Globe className="w-3.5 h-3.5 text-indigo-400" />
-              <span>{t.langToggle}</span>
-            </button>
+          {/* Language Switcher */}
+          <button
+            onClick={() => setLang(lang === 'am' ? 'en' : 'am')}
+            className="flex items-center justify-center gap-1.5 px-3 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition"
+          >
+            <Globe className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            <span>{t.langToggle}</span>
+          </button>
 
-            {onCancel && (
-              <button
-                onClick={onCancel}
-                className="text-slate-400 hover:text-white text-xs px-2 py-1 rounded-lg hover:bg-slate-800"
-              >
-                ✕
-              </button>
-            )}
-          </div>
+          {onCancel && (
+            <button
+              onClick={onCancel}
+              className="absolute right-3 top-3 text-slate-400 hover:text-white text-xs px-2 py-1.5 rounded-lg hover:bg-slate-800"
+              aria-label="Close setup"
+            >
+              ✕
+            </button>
+          )}
         </div>
 
         {/* Stepper Indicator */}
-        <div className="px-6 py-2.5 bg-slate-950/60 border-b border-slate-800/80 flex items-center justify-between text-xs font-semibold">
-          <div className="flex items-center space-x-2 overflow-x-auto py-1">
+        <div className="px-4 py-2.5 bg-slate-950/60 border-b border-slate-800/80 flex items-center justify-center text-xs font-semibold">
+          <div className="flex flex-wrap items-center justify-center gap-1.5 py-0.5">
             <span
-              className={`px-2.5 py-1 rounded-lg flex items-center space-x-1 ${
+              className={`px-2.5 py-1 rounded-lg flex items-center gap-1 ${
                 step === 'account' || step === 'otp'
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : 'text-slate-400'
@@ -448,7 +486,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             </span>
             <span className="text-slate-600">→</span>
             <span
-              className={`px-2.5 py-1 rounded-lg flex items-center space-x-1 ${
+              className={`px-2.5 py-1 rounded-lg flex items-center gap-1 ${
                 step === 'device_role' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400'
               }`}
             >
@@ -456,7 +494,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             </span>
             <span className="text-slate-600">→</span>
             <span
-              className={`px-2.5 py-1 rounded-lg flex items-center space-x-1 ${
+              className={`px-2.5 py-1 rounded-lg flex items-center gap-1 ${
                 step === 'access_grant' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400'
               }`}
             >
@@ -464,7 +502,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             </span>
             <span className="text-slate-600">→</span>
             <span
-              className={`px-2.5 py-1 rounded-lg flex items-center space-x-1 ${
+              className={`px-2.5 py-1 rounded-lg flex items-center gap-1 ${
                 step === 'complete' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400'
               }`}
             >
@@ -580,6 +618,62 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
                         : 'A secure access code will be sent to your email.'}
                     </p>
                   </div>
+                )}
+
+                {/* Guardian 18+ Attestation & Legal Consent */}
+                <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2 text-xs">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={acceptedPolicies}
+                      onChange={(e) => {
+                        setAcceptedPolicies(e.target.checked);
+                        if (e.target.checked) setFormError(null);
+                      }}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-600 bg-slate-900 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                    />
+                    <span className="text-slate-300 leading-relaxed">
+                      {lang === 'am'
+                        ? 'እድሜዬ 18+ የሆነ ወላጅ/ህጋዊ አሳዳጊ መሆኔን አረጋግጣለሁ፤ kidsGuardianPro በግላዊነት ፖሊሲ፣ በልጆች ደህንነት (CSAE/CSAM Zero-Tolerance) እና በአገልግሎት ውሎች መሰረት ብቻ ለቤተሰብ ደህንነት እንዲውል ተስማምቻለሁ።'
+                        : 'I attest I am 18+ and the parent or legal guardian, and I accept the kidsGuardianPro Privacy Policy, Child Safety (CSAE/CSAM Zero-Tolerance) Standards, and Terms of Service.'}
+                    </span>
+                  </label>
+                  <div className="flex flex-wrap items-center gap-3 pl-6 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => onOpenCompliance?.('privacy')}
+                      className="text-indigo-400 hover:text-indigo-300 underline cursor-pointer"
+                    >
+                      {lang === 'am' ? 'የግላዊነት ፖሊሲ' : 'Privacy Policy'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenCompliance?.('safety')}
+                      className="text-emerald-400 hover:text-emerald-300 underline cursor-pointer"
+                    >
+                      {lang === 'am' ? 'የልጆች ደህንነት መስፈርቶች' : 'Child Safety Standards'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenCompliance?.('data_safety')}
+                      className="text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
+                    >
+                      {lang === 'am' ? 'Data Safety' : 'Data Safety'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenCompliance?.('terms')}
+                      className="text-slate-400 hover:text-slate-200 underline cursor-pointer"
+                    >
+                      {lang === 'am' ? 'የአገልግሎት ውሎች' : 'Terms & Billing'}
+                    </button>
+                  </div>
+                </div>
+
+                {formError && (
+                  <p className="text-xs text-rose-400 bg-rose-950/50 border border-rose-500/40 rounded-lg px-3 py-2">
+                    {formError}
+                  </p>
                 )}
 
                 <button
@@ -803,6 +897,48 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>{t.grantAllBtn}</span>
                 </button>
+              </div>
+
+              {/* Google Play Prominent Pre-Permission Data Disclosure */}
+              <div className="bg-indigo-950/35 border border-indigo-500/40 rounded-2xl p-4 space-y-2.5 text-xs">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-indigo-300 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-bold text-white">
+                      {lang === 'am'
+                        ? 'የGoogle Play የፈቃድ እና የውሂብ አጠቃቀም ማሳወቂያ (Prominent Disclosure)'
+                        : 'Google Play Prominent Data & Background Location Disclosure'}
+                    </p>
+                    <p className="text-slate-300 leading-relaxed text-[11px]">
+                      {lang === 'am'
+                        ? 'kidsGuardianPro የቦታ መረጃ (Background Location ጨምሮ)፣ ካሜራ፣ ማይክሮፎን እና Device Admin የሚሰበስበው ለወላጅ ቁጥጥር፣ ለGeofence ማንቂያ፣ ለአደጋ SOS እና ለቤተሰብ ደህንነት ብቻ ነው። መረጃው አይሸጥም ወይም ለማስታወቂያ አይጋራም፤ ከተጣመረ የልጅ ስልክ ላይ ሁልጊዜ የሚታይ የክትትል ማሳወቂያ ይኖራል።'
+                        : 'kidsGuardianPro collects Location (including background location when paired, even when closed or not in use), Camera/Microphone (only during parent safety checks & SOS), and Device Admin status strictly to power family geofencing, route history, emergency SOS, and screen limits. Data is encrypted in transit, never sold or used for ad targeting, and paired child devices display a persistent notification.'}
+                    </p>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2.5 pt-2 border-t border-indigo-500/25 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={disclosureConsented}
+                    onChange={(e) => {
+                      setDisclosureConsented(e.target.checked);
+                      if (e.target.checked) setPermissionError(null);
+                    }}
+                    className="mt-0.5 w-4 h-4 rounded border-indigo-400 bg-slate-900 text-emerald-500 focus:ring-emerald-500 shrink-0"
+                  />
+                  <span className="text-[11px] font-semibold text-emerald-200 leading-snug">
+                    {lang === 'am'
+                      ? 'ከላይ ያለውን የውሂብ እና የጀርባ ቦታ መረጃ አጠቃቀም አንብቤ ተረድቻለሁ፤ ፈቃዶችን ለመስጠት ተስማምቻለሁ።'
+                      : 'I understand and affirmatively consent to this data collection and persistent child-device transparency notice.'}
+                  </span>
+                </label>
+
+                {permissionError && (
+                  <p className="text-[11px] text-rose-300 bg-rose-950/60 border border-rose-500/40 rounded-lg px-3 py-1.5">
+                    {permissionError}
+                  </p>
+                )}
               </div>
 
               {/* Permission Cards */}
